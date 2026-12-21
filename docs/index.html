@@ -378,7 +378,7 @@ function progText(it){
 function pct(it){return it.type!=='movie'&&it.total?Math.min(100,(it.ep||0)/it.total*100):null}
 function coverSrc(it){
  if(!it)return'';
- if(it.cover&&/^[\w-]+$/.test(it.cover))return coverUrl(it.cover);
+ if(it.cover&&/^[\w.-]+$/.test(it.cover))return coverUrl(it.cover);
  if(typeof it.coverData==='string'&&/^data:image\/(jpeg|png|webp);base64,[\w+/=]+$/.test(it.coverData))return it.coverData;
  return'';
 }
@@ -576,7 +576,7 @@ function openSeriesForm(x){
 function closeSeriesForm(){$('ov3').classList.remove('on');editingS=null;closeCrop()}
 function coverIds(){const s=new Set();for(const o of [...items.values(),...series.values()]){if(o.cover)s.add(o.cover);if(o.coverOrig)s.add(o.coverOrig)}return s}
 async function dropAssets(before){
- if(local)return;const now=coverIds();const gone=[...before].filter(id=>!now.has(id)&&/^[\w-]+$/.test(id));if(!gone.length)return;
+ if(local)return;const now=coverIds();const gone=[...before].filter(id=>!now.has(id)&&/^[\w.-]+$/.test(id));if(!gone.length)return;
  try{const as=assetsApi();if(!as)return;for(const id of gone){try{await as.delete(id)}catch(e){}}}catch(e){}
 }
 $('sForm').addEventListener('submit',async e=>{
@@ -733,7 +733,7 @@ $('cropOk').onclick=async()=>{
 $('covAdj').onclick=async()=>{
  try{
   if(pendingOrig&&origURL)return await openCrop(origURL,pendingCrop,pendingOrig);
-  const o=formCover.coverOrig&&/^[\w-]+$/.test(formCover.coverOrig)?coverUrl(formCover.coverOrig):'';
+  const o=formCover.coverOrig&&/^[\w.-]+$/.test(formCover.coverOrig)?coverUrl(formCover.coverOrig):'';
   if(o)return await openCrop(o,formCover.crop,null);
   const cs=coverSrc(formCover);if(cs)await openCrop(cs,null,null);
  }catch(e){$('covMsg').textContent='讀不到原圖，請重新選擇圖片。'}
