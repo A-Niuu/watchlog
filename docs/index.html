@@ -160,6 +160,7 @@ nav span{font-weight:500;opacity:.75;margin-inline-start:4px;font-size:13px}
     <label><span id="fTotalT">本季共幾集</span><input id="fTotal" type="number" min="1" inputmode="numeric" placeholder="選填"></label>
    </div>
    <div><div style="font-size:14px;font-weight:500">評分</div><div class="stars" id="fStars"></div></div>
+   <label class="check" id="fSplitL"><input type="checkbox" id="fSplit">兩個人各自記進度（各自的狀態、進度、評分）</label>
    <label>備註<textarea id="fNote" maxlength="1000" placeholder="心得、劇情停在哪、誰推薦的…"></textarea></label>
   </div>
   <div class="foot">
@@ -268,6 +269,18 @@ const SST=[['watching','觀看中'],['waiting','等續集'],['plan','想看'],['
 const ESL=Object.fromEntries(EST), SSL=Object.fromEntries(SST);
 const BOOK_PLATS=['紙本書','電子書','有聲書','圖書館','其他'];
 const isBook=it=>it&&it.type==='book';
+const PROG=['status','ep','rating'];
+// 各自記進度的作品：用目前登入者的進度當作這部作品的狀態
+function view(it){
+ if(!it||!it.split)return it;
+ const mine=(me&&it.per&&it.per[me])||{status:it.status,ep:it.ep,rating:0};
+ return {...it,status:mine.status||'plan',ep:mine.ep||0,rating:mine.rating||0};
+}
+function others(it){
+ if(!it||!it.split||!it.per)return[];
+ return Object.entries(it.per).filter(([u])=>u!==me).map(([u,p])=>({name:names.get(u)||'對方',it:{...it,status:p.status||'plan',ep:p.ep||0,rating:p.rating||0}}));
+}
+function otherLine(it){const o=others(it);return o.length?`<div class="memo">${o.map(x=>esc(x.name)+'：'+progText(x.it).replace(/<[^>]+>/g,'')).join('・')}</div>`:''}
 const PLATS=['Netflix','Disney+','巴哈姆特動畫瘋','LINE TV','friDay影音','KKTV','MyVideo','Hami Video','CATCHPLAY+','HBO Max','Prime Video','Apple TV+','愛奇藝','公視+','YouTube','電影院','其他'];
 const HUES=['#e85d75','#7b5cd6','#1f9d8b','#e08a1e','#3a7bd5','#c2489a','#4f9a3a','#d4503a'];
 const $=id=>document.getElementById(id);
@@ -406,7 +419,7 @@ function groups(){
  for(const it of items.values()){
   let x=it.sid&&g.get(it.sid);
   if(!x){x={s:{id:'~'+it.id,virtual:true,title:it.title,created:it.created,updated:it.updated},entries:[]};g.set(x.s.id,x)}
-  x.entries.push(it);
+  x.entries.push(view(it));
  }
  for(const x of g.values())derive(x);
  return g;
@@ -469,7 +482,8 @@ function card(x){
   if(e)body+=`<div class="memo">${normSt(e.status)==='watching'?(isBook(e)?'正在讀':'正在看'):'下一部'}：${esc(e.title)}${e.type!=='movie'&&e.ep?'・'+progText(e).replace(/<[^>]+>/g,''):''}</div>`;
  }else if(x.total===1){
   const one=x.entries[0],p=pct(one);
-  body=`<div class="prog">${progText(one)}</div>${p!=null?`<div class="meter"><i style="width:${p.toFixed(1)}%"></i></div>`:''}`;
+  body=`<div class="prog">${one.split?esc(names.get(me)||'我')+'：':''}${progText(one)}</div>${p!=null?`<div class="meter"><i style="width:${p.toFixed(1)}%"></i></div>`:''}`;
+  body+=otherLine(items.get(one.id));
   if(one.note)body+=`<div class="memo">${esc(one.note.length>70?one.note.slice(0,70)+'…':one.note)}</div>`;
  }else body='<div class="prog">還沒有作品</div>';
  let acts='';
@@ -504,7 +518,7 @@ function renderDetail(){
    <div class="einfo"><button class="ettl" data-act="edit" data-id="${esc(e.id)}">${esc(e.title)}</button>
    ${tg?`<div class="tags">${tg}</div>`:''}
    ${e.rating||imdbNum(e.imdb)?`<div class="tags">${imdbChip(e.imdb)}${stars(e.rating)}</div>`:''}
-   <div class="eprog">${progText(e)}</div>${p!=null&&!done?`<div class="meter"><i style="width:${p.toFixed(1)}%"></i></div>`:''}
+   <div class="eprog">${e.split?esc(names.get(me)||'我')+'：':''}${progText(e)}</div>${otherLine(items.get(e.id))}${p!=null&&!done?`<div class="meter"><i style="width:${p.toFixed(1)}%"></i></div>`:''}
    ${e.note?`<div class="memo">${esc(e.note)}</div>`:''}
    <div class="eacts">${a}</div></div></div>`;
  }).join('');
@@ -535,15 +549,23 @@ function toast(t,label,fn){
 }
 
 /* ---------- actions ---------- */
-function touch(it,patch){return put({...it,...patch,updated:Date.now()})}
+function touch(it,patch){
+ const raw=items.get(it.id)||it,now=Date.now();
+ if(raw.split&&me){
+  const pp={},rest={};for(const k in patch)(PROG.includes(k)?pp:rest)[k]=patch[k];
+  const mine={...((raw.per&&raw.per[me])||{status:'plan',ep:0,rating:0}),...pp,updated:now};
+  return put({...raw,...rest,per:{...(raw.per||{}),[me]:mine},updated:now});
+ }
+ return put({...raw,...patch,updated:now});
+}
 function act(b){
  const a=b.dataset.act;
  if(a==='closeD')return closeDetail();
  if(a==='addto'){const x=G.get(openSid);if(!x)return;const sid=materialize(x);return openForm(null,sid)}
  if(a==='editS'){const x=G.get(openSid);if(x)openSeriesForm(x);return}
- const it=items.get(b.dataset.id);if(!it)return;
- if(a==='edit')return openForm(it);
- const prev={...it};
+ const raw=items.get(b.dataset.id);if(!raw)return;
+ if(a==='edit')return openForm(raw);
+ const it=view(raw),prev={...raw};
  if(a==='plus'){const ep=(it.ep||0)+1;const patch={ep};if(normSt(it.status)==='plan')patch.status='watching';touch(it,patch);
   toast(`${it.title}：看到第 ${ep} 集`+(it.total&&ep>=it.total?'，這部看完了嗎？可以按「看完了」':''),'復原',()=>put(prev));}
  if(a==='page'){
@@ -654,13 +676,14 @@ function openForm(it,sid){
  $('fSeries').innerHTML=`<option value="">${it&&cur?'移出，自成新系列':'建立新系列（用作品名稱）'}</option>`+opts.map(s=>`<option value="${esc(s.id)}">${esc(s.title)}</option>`).join('');
  $('fSeries').value=cur;
  const sx=sid&&G.get(sid), last=sx&&sx.entries[sx.entries.length-1];
- formType=it?.type||last?.type||(type!=='all'?type:'drama');formRating=it?.rating||0;
+ formType=it?.type||last?.type||(type!=='all'?type:'drama');formRating=view(it)?.rating||0;
  $('fTitle').value=it?.title||'';
  const plat=it?.platform??last?.platform??'';
  $('fPlat').dataset.book=formType==='book'?'1':'';drawPlats(plat);
  $('fAuthor').value=it?.author||'';
- $('fStatus').value=it?normSt(it.status):(ESL[tab]?tab:'watching');
- $('fSeason').value=it?.season??'';$('fEp').value=it?.ep??(it?'':0);$('fTotal').value=it?.total??'';
+ const vw=view(it);$('fStatus').value=it?normSt(vw.status):(ESL[tab]?tab:'watching');
+ $('fSplit').checked=!!it?.split;$('fSplitL').hidden=!me;
+ $('fSeason').value=it?.season??'';$('fEp').value=vw?.ep??(it?'':0);$('fTotal').value=it?.total??'';
  $('fNote').value=it?.note||'';$('fYear').value=it?.year??'';$('fImdb').value=imdbNum(it?.imdb);
  formCover={cover:it?.cover||'',coverData:it?.coverData||'',coverOrig:it?.coverOrig||'',crop:it?.crop||null};
  pendingBlob=null;pendingOrig=null;pendingCrop=null;$('fCover').value='';closeCrop();
@@ -813,6 +836,13 @@ $('form').addEventListener('submit',async e=>{
    cover:cov.cover||'',coverData:cov.coverData||'',coverOrig:cov.coverOrig||'',crop:cov.crop||null,
    created:old?.created||Date.now(),updated:Date.now()
   };
+  if(me&&$('fSplit').checked){
+   const now=Date.now(),per={...(old?.per||{})};
+   if(!old?.split)for(const u of names.keys())if(u!==me)per[u]={status:old?.status||it.status,ep:old?.ep??it.ep??0,rating:old?.rating||0,updated:now};
+   per[me]={status:it.status,ep:it.ep||0,rating:it.rating||0,updated:now};
+   if(old){it.status=old.status;it.ep=old.ep;it.rating=old.rating}
+   it.split=true;it.per=per;
+  }else if(old?.split){it.split=false;delete it.per}
   put(it);
   if(old&&openSid==='~'+old.id)openSid=sid;
   if(oldSid&&oldSid!==sid){const ox=G.get(oldSid);if(ox&&ox.entries.every(e=>e.id===it.id))dropS(series.get(oldSid))}
