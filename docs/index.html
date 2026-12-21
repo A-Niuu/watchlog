@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>我的觀看紀錄</title>
-<meta name="robots" content="noindex"><meta name="x-claude-search" content="個人追劇紀錄 App，記錄電視劇、動畫、電影的觀看進度。作品依系列（IP）分組，點進系列可以看到依發行年份排列的所有續作與外傳，每一部可以標記是否看完、自己評星並記下 IMDb 評分、記下平台與看到第幾集，也能上傳封面。深紫色頁首搭配珊瑚紅按鈕的卡片介面，類似 Trakt、TV Time 這類追劇工具。">
+<meta name="robots" content="noindex"><meta name="x-claude-search" content="個人追劇紀錄 App，記錄電視劇、動畫、綜藝、電影與書籍的進度。作品依系列（IP）分組，點進系列可以看到依發行年份排列的所有續作與外傳，每一部可以標記是否看完、自己評星並記下 IMDb 評分、記下平台與看到第幾集，也能上傳封面。深紫色頁首搭配珊瑚紅按鈕的卡片介面，類似 Trakt、TV Time 這類追劇工具。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap">
 <style>
@@ -262,7 +262,7 @@ a.imdb:hover{background:#ffd84d}
 
 <script>
 {
-const TYPES=[['drama','電視劇'],['anime','動畫'],['movie','電影'],['book','書籍']];
+const TYPES=[['drama','電視劇'],['anime','動畫'],['variety','綜藝'],['movie','電影'],['book','書籍']];
 const TYPE=Object.fromEntries(TYPES);
 const EST=[['watching','觀看中'],['plan','想看'],['done','已看完'],['dropped','棄坑'],['skip','不打算看']];
 const SST=[['watching','觀看中'],['waiting','等續集'],['plan','想看'],['done','已看完'],['dropped','棄坑'],['skip','不打算看']];
@@ -281,7 +281,7 @@ function others(it){
  return Object.entries(it.per).filter(([u])=>u!==me).map(([u,p])=>({name:names.get(u)||'對方',it:{...it,status:p.status||'plan',ep:p.ep||0,rating:p.rating||0}}));
 }
 function otherLine(it){const o=others(it);return o.length?`<div class="memo">${o.map(x=>esc(x.name)+'：'+progText(x.it).replace(/<[^>]+>/g,'')).join('・')}</div>`:''}
-const PLATS=['Netflix','Disney+','巴哈姆特動畫瘋','LINE TV','friDay影音','KKTV','MyVideo','Hami Video','CATCHPLAY+','HBO Max','Prime Video','Apple TV+','愛奇藝','公視+','YouTube','電影院','其他'];
+const PLATS=['Netflix','Disney+','巴哈姆特動畫瘋','LINE TV','friDay影音','KKTV','MyVideo','Hami Video','CATCHPLAY+','HBO Max','Prime Video','Apple TV+','愛奇藝','公視+','YouTube','Weverse','電影院','其他'];
 const HUES=['#e85d75','#7b5cd6','#1f9d8b','#e08a1e','#3a7bd5','#c2489a','#4f9a3a','#d4503a'];
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
