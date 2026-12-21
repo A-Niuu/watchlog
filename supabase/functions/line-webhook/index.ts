@@ -83,6 +83,10 @@ type Item = {
   id: string; sid?: string; title: string; type: string; status?: string;
   season?: number | null; ep?: number | null; total?: number | null;
   year?: number | null; order?: number | null; created?: number; updated?: number;
+  rating?: number;
+  // 各自記進度：per[user_id] 放每個人自己的 status、ep、rating
+  split?: boolean; per?: Record<string, { status?: string; ep?: number | null; rating?: number; updated?: number }>;
+  _raw?: Item;
 };
 type Series = { id: string; title: string; waiting?: boolean; cover?: string };
 type ItemC = Item & { cover?: string };
@@ -92,16 +96,36 @@ const ESL: Record<string, string> = { watching: "觀看中", plan: "想看", don
 const normSt = (s?: string) => (s === "waiting" ? "done" : s && ESL[s] ? s : "watching");
 const norm = (s: string) => s.toLowerCase().replace(/[\s　・:：\-－_]/g, "");
 
-async function loadGroups(): Promise<Group[]> {
-  const [si, ii] = await Promise.all([
+const MEMBER_NAMES = new Map<string, string>();
+// 各自記進度的作品：換成這個人自己的進度
+function viewFor(it: Item, uid: string | null): Item {
+  if (!it.split) return it;
+  const mine = (uid && it.per?.[uid]) || { status: it.status, ep: it.ep, rating: 0 };
+  return { ...it, status: mine.status ?? "plan", ep: mine.ep ?? 0, rating: mine.rating ?? 0, _raw: it };
+}
+function otherText(it: Item, uid: string | null): string {
+  const raw = it._raw ?? it;
+  if (!raw.split || !raw.per) return "";
+  const parts = Object.entries(raw.per).filter(([u]) => u !== uid)
+    .map(([u, p]) => `${MEMBER_NAMES.get(u) ?? "對方"}：${progress({ ...raw, status: p.status ?? "plan", ep: p.ep ?? 0 })}`);
+  return parts.length ? `\n（${parts.join("・")}）` : "";
+}
+
+// 各自記進度時，回覆裡標出是誰的進度
+const whoPre = (it: Item, uid: string | null) => ((it._raw ?? it).split ? `${MEMBER_NAMES.get(uid ?? "") ?? "我"} ` : "");
+
+async function loadGroups(uid: string | null = null): Promise<Group[]> {
+  const [si, ii, mi] = await Promise.all([
     sb.from("series").select("id,data"),
     sb.from("items").select("id,data"),
+    sb.from("members").select("user_id,name"),
   ]);
   if (si.error || ii.error) throw new Error("db");
+  for (const m of mi.data ?? []) if (m.user_id) MEMBER_NAMES.set(m.user_id, m.name);
   const groups = new Map<string, Group>();
   for (const r of si.data) groups.set(r.id, { s: { ...r.data, id: r.id }, entries: [], cur: null, done: 0, goal: 0 });
   for (const r of ii.data) {
-    const it: Item = { ...r.data, id: r.id };
+    const it: Item = viewFor({ ...r.data, id: r.id }, uid);
     let g = it.sid ? groups.get(it.sid) : undefined;
     if (!g) {
       g = { s: { id: "~" + it.id, title: it.title }, entries: [], cur: null, done: 0, goal: 0 };
@@ -162,7 +186,19 @@ function find(groups: Group[], q: string): { group?: Group; item?: Item; many?: 
 }
 
 async function saveItem(it: Item, patch: Partial<Item>, byUserId: string | null) {
-  const { id, ...data } = { ...it, ...patch, updated: Date.now() };
+  const raw = it._raw ?? it;
+  const now = Date.now();
+  let next: Item;
+  if (raw.split && byUserId) {
+    const pp: Record<string, unknown> = {}, rest: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(patch)) (["status", "ep", "rating"].includes(k) ? pp : rest)[k] = v;
+    const mine = { ...(raw.per?.[byUserId] ?? { status: it.status, ep: it.ep, rating: it.rating ?? 0 }), ...pp, updated: now };
+    next = { ...raw, ...rest, per: { ...(raw.per ?? {}), [byUserId]: mine }, updated: now };
+  } else {
+    next = { ...raw, ...patch, updated: now };
+  }
+  delete next._raw;
+  const { id, ...data } = next;
   const { error } = await sb.from("items").update({ data, updated_by: byUserId }).eq("id", id);
   if (error) throw new Error("db");
 }
@@ -193,7 +229,7 @@ function menuCard(): Msg {
   };
 }
 
-function watchingCarousel(gs: Group[]): Msg {
+function watchingCarousel(gs: Group[], uid: string | null): Msg {
   const bubbles = gs.slice(0, 12).map((g) => {
     const e = g.entries.find((x) => normSt(x.status) === "watching")!;
     const cover = coverUrl(g.s.cover) || coverUrl(g.entries.map((x) => (x as ItemC).cover).find((c) => coverUrl(c)));
@@ -206,7 +242,8 @@ function watchingCarousel(gs: Group[]): Msg {
         type: "box", layout: "vertical", spacing: "xs",
         contents: [
           { type: "text", text: label(e, g.s.title), weight: "bold", size: "sm", wrap: true, maxLines: 2 },
-          { type: "text", text: progress(e), size: "xs", color: "#C8874A" },
+          { type: "text", text: (e._raw?.split ? `${MEMBER_NAMES.get(uid ?? "") ?? "我"}：` : "") + progress(e), size: "xs", color: "#C8874A", wrap: true },
+          ...(otherText(e, uid) ? [{ type: "text", text: otherText(e, uid).replace(/^\n（|）$/g, ""), size: "xxs", color: "#888888", wrap: true }] : []),
         ],
       },
       footer: {
@@ -266,8 +303,8 @@ async function addWork(title: string, type: string, byUserId: string | null) {
 
 // ---------- 指令 ----------
 // 訊息裡提到名字就叫出選單
-const NAMES = ["豆豆", "阿豆", "小豆仔"];
-const isCall = (t: string) => NAMES.some((n) => t.includes(n));
+const CALL_NAMES = ["豆豆", "阿豆", "小豆仔"];
+const isCall = (t: string) => CALL_NAMES.some((n) => t.includes(n));
 const HELP = () =>
   [
     "汪！我是豆豆，會幫你們記追劇和讀書進度 🐾",
@@ -279,6 +316,7 @@ const HELP = () =>
     "#新增 動畫／劇／電影／書 名稱　加一部想看的",
     "#開始 作品名稱　開始看想看的那一部",
     "#讀到 書名 120（或 +20）　記錄讀到第幾頁",
+    "#各自 作品名稱　兩個人各自記進度（#共用 改回一起記）",
     "#（或叫「豆豆」「阿豆」「小豆仔」）　叫出按鈕選單",
     LIFF_URL ? `\n想看完整清單就點這裡汪：${LIFF_URL}` : "",
   ].join("\n").trim();
@@ -293,9 +331,9 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
   if (/^(怎麼用|用法)$/.test(body)) return HELP();
 
   if (/^(觀看中|在看什麼|在看)$/.test(body)) {
-    const gs = (await loadGroups()).filter((g) => g.entries.some((e) => normSt(e.status) === "watching"));
+    const gs = (await loadGroups(byUserId)).filter((g) => g.entries.some((e) => normSt(e.status) === "watching"));
     if (!gs.length) return "嗷嗚…現在沒有在看的作品耶，要不要開一部新的？";
-    const out: Msg[] = [watchingCarousel(gs)];
+    const out: Msg[] = [watchingCarousel(gs, byUserId)];
     if (gs.length > 12) {
       out.unshift(txt("汪汪！在看的太多了，先叼前 12 部出來 🐾\n" + gs.slice(12).map((g) => "・" + g.s.title).join("\n")));
     }
@@ -303,14 +341,14 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
   }
 
   if ((mm = body.match(/^(查|查詢)\s*(.+)$/))) {
-    const r = find(await loadGroups(), mm[2]);
+    const r = find(await loadGroups(byUserId), mm[2]);
     if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
     if (!r.group) return `嗷嗚…翻遍了都找不到「${mm[2]}」耶`;
     const g = r.group;
-    if (r.item && g.entries.length > 1) return `汪！${label(r.item)}：${progress(r.item)}`;
+    if (r.item && g.entries.length > 1) return `汪！${whoPre(r.item, byUserId)}${label(r.item)}：${progress(r.item)}${otherText(r.item, byUserId)}`;
     const lines = [g.s.title];
     if (g.entries.length > 1) lines.push(`${g.done} / ${g.goal || g.entries.length} 部已看完`);
-    if (g.cur) lines.push(`${normSt(g.cur.status) === "watching" ? (g.cur.type === "book" ? "正在讀" : "正在看") : "下一部"}：${label(g.cur, g.s.title)}（${progress(g.cur)}）`);
+    if (g.cur) lines.push(`${whoPre(g.cur, byUserId)}${normSt(g.cur.status) === "watching" ? (g.cur.type === "book" ? "正在讀" : "正在看") : "下一部"}：${label(g.cur, g.s.title)}（${progress(g.cur)}）${otherText(g.cur, byUserId)}`);
     else lines.push(g.s.waiting ? "全部看完了，嗷嗚～一起乖乖等續集 🐾" : "全部看完了，好棒！");
     const nm = g.s.id.startsWith("~") ? (g.cur?.title ?? g.s.title) : g.s.title;
     return [txt("汪！" + lines.join("\n"), g.cur
@@ -320,7 +358,7 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
   }
 
   if ((mm = body.match(/^(\+1|＋1)\s*(.+)$/))) {
-    const r = find(await loadGroups(), mm[2]);
+    const r = find(await loadGroups(byUserId), mm[2]);
     if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
     const it = r.item ?? r.group?.cur;
     if (!r.group) return `嗷嗚…翻遍了都找不到「${mm[2]}」耶`;
@@ -332,14 +370,14 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
     if (normSt(it.status) === "plan") patch.status = "watching";
     await saveItem(it, patch, byUserId);
     const next = { ...it, ...patch };
-    let msg = `汪汪！記好了～${label(it)}：${progress(next)} 🐾`;
+    let msg = `汪汪！記好了～${whoPre(it, byUserId)}${label(it)}：${progress(next)} 🐾${otherText(it, byUserId)}`;
     if (it.total && ep >= it.total) msg += `\n這季是不是看完了？傳「#看完 ${it.title}」我就幫你記起來汪`;
     const nm = r.group.s.id.startsWith("~") ? it.title : r.group.s.title;
     return [txt(msg, qr({ label: "再 +1", text: `#+1 ${nm}` }, { label: "看完了", text: `#看完 ${nm}` }, { label: "👀 觀看中", text: "#觀看中" }))];
   }
 
   if ((mm = body.match(/^(看完|看完了)\s*(.+)$/))) {
-    const r = find(await loadGroups(), mm[2]);
+    const r = find(await loadGroups(byUserId), mm[2]);
     if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
     if (!r.group) return `嗷嗚…翻遍了都找不到「${mm[2]}」耶`;
     const it = r.item ?? r.group.cur;
@@ -351,7 +389,7 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
   }
 
   if ((mm = body.match(/^(讀到|看到|頁)\s*(.+?)\s*([+＋]?\d+)\s*頁?$/))) {
-    const r = find(await loadGroups(), mm[2]);
+    const r = find(await loadGroups(byUserId), mm[2]);
     if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
     if (!r.group) return `嗷嗚…翻遍了都找不到「${mm[2]}」耶`;
     const it = r.item ?? r.group.cur;
@@ -364,7 +402,7 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
     if (normSt(it.status) === "plan") patch.status = "watching";
     await saveItem(it, patch, byUserId);
     const next = { ...it, ...patch };
-    let msg = `汪汪！記好了～${it.title}：${progress(next)} 🐾`;
+    let msg = `汪汪！記好了～${whoPre(it, byUserId)}${it.title}：${progress(next)} 🐾${otherText(it, byUserId)}`;
     if (it.total && ep >= it.total) msg += `\n是不是讀完了？傳「#看完 ${nm}」我就幫你記起來汪`;
     return [txt(msg, qr(
       { label: "+10 頁", text: `#讀到 ${nm} +10` }, { label: "+20 頁", text: `#讀到 ${nm} +20` }, { label: "+50 頁", text: `#讀到 ${nm} +50` },
@@ -372,7 +410,7 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
     ))];
   }
   if ((mm = body.match(/^(讀到)\s*(.+)$/))) {
-    const r = find(await loadGroups(), mm[2]);
+    const r = find(await loadGroups(byUserId), mm[2]);
     const it = r.item ?? r.group?.cur;
     if (r.group && it) return pageHint(it, r.group.s.id.startsWith("~") ? it.title : r.group.s.title);
     return "汪？要像這樣傳：#讀到 書名 120（或 +20 表示往後 20 頁）";
@@ -385,7 +423,7 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
     for (const [re, t] of TYPE_WORDS) if (re.test(first)) { type = t; rest = rest.slice(first.length).trim(); break; }
     if (!rest) return "汪？要新增哪一部呢？像這樣傳：\n#新增 動畫 葬送的芙莉蓮\n#新增 電影 沙丘\n#新增 劇 黑暗榮耀";
     const title = rest.slice(0, 80);
-    const groups = await loadGroups();
+    const groups = await loadGroups(byUserId);
     const nq = norm(title);
     const dup = groups.find((g) => norm(g.s.title) === nq || g.entries.some((e) => norm(e.title) === nq));
     if (dup) {
@@ -407,8 +445,39 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
     )];
   }
 
+  if ((mm = body.match(/^(各自|分開|共用|一起)\s*(.+)$/))) {
+    const split = /各自|分開/.test(mm[1]);
+    const r = find(await loadGroups(byUserId), mm[2]);
+    if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
+    if (!r.group) return `嗷嗚…翻遍了都找不到「${mm[2]}」耶`;
+    const targets = r.item ? [r.item] : r.group.entries;
+    const now = Date.now();
+    for (const e of targets) {
+      const raw = e._raw ?? e;
+      if (!!raw.split === split) continue;
+      let next: Item;
+      if (split) {
+        const per: NonNullable<Item["per"]> = {};
+        for (const u of MEMBER_NAMES.keys()) per[u] = { status: raw.status ?? "plan", ep: raw.ep ?? 0, rating: raw.rating ?? 0, updated: now };
+        next = { ...raw, split: true, per, updated: now };
+      } else {
+        const mine = (byUserId && raw.per?.[byUserId]) || {};
+        next = { ...raw, ...mine, split: false, updated: now };
+        delete next.per;
+      }
+      delete next._raw;
+      const { id, ...data } = next;
+      const { error } = await sb.from("items").update({ data, updated_by: byUserId }).eq("id", id);
+      if (error) throw new Error("db");
+    }
+    const nm = r.item ? r.item.title : r.group.s.title;
+    return split
+      ? `汪汪！「${nm}」改成各自記進度了 🐾\n之後誰傳指令就記誰的，我回覆時也會告訴你對方到哪了`
+      : `汪！「${nm}」改回一起記了，現在用的是傳指令的人的進度 🐾`;
+  }
+
   if ((mm = body.match(/^(開始|開始看)\s*(.+)$/))) {
-    const r = find(await loadGroups(), mm[2]);
+    const r = find(await loadGroups(byUserId), mm[2]);
     if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
     if (!r.group) return `嗷嗚…翻遍了都找不到「${mm[2]}」耶`;
     const it = r.item ?? r.group.cur;
