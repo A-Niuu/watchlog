@@ -7,6 +7,7 @@
 //   #觀看中           列出所有觀看中的系列
 //   #新增 動畫 名稱   新增一部想看的作品（只有名稱，詳細資料請 Claude 補）
 //   #開始 名稱        把想看的作品改成觀看中
+//   #讀到 書名 120    書籍記錄讀到第幾頁（+20 表示往後 20 頁）
 //   #說明 或 # 或 豆豆  叫出按鈕選單
 //   #怎麼用            列出文字版指令
 //
@@ -124,6 +125,11 @@ async function loadGroups(): Promise<Group[]> {
 function progress(it: Item) {
   const st = normSt(it.status);
   if (it.type === "movie") return st === "done" ? "已看完" : ESL[st];
+  if (it.type === "book") {
+    if (st === "done") return "已讀完";
+    if (st === "plan" && !it.ep) return "還沒開始讀";
+    return `第 ${it.ep || 0} 頁${it.total ? `／共 ${it.total} 頁` : ""}`;
+  }
   if (st === "done") return "已看完";
   if (st === "plan" && !it.ep) return "還沒開始";
   return `第 ${it.ep || 0} 集${it.total ? `／共 ${it.total} 集` : ""}`;
@@ -179,7 +185,7 @@ function menuCard(): Msg {
         type: "box", layout: "vertical", spacing: "sm",
         contents: [
           { type: "text", text: "汪！我是豆豆 🐾", weight: "bold", size: "lg" },
-          { type: "text", text: "會幫你們記追劇進度，要做什麼呢？", size: "sm", color: "#888888", wrap: true },
+          { type: "text", text: "會幫你們記追劇和讀書進度，要做什麼呢？", size: "sm", color: "#888888", wrap: true },
         ],
       },
       footer: { type: "box", layout: "vertical", spacing: "sm", contents: buttons },
@@ -206,8 +212,10 @@ function watchingCarousel(gs: Group[]): Msg {
       footer: {
         type: "box", layout: "vertical", spacing: "xs",
         contents: [
-          ...(isMovie ? [] : [{ type: "button", style: "primary", color: "#C8874A", height: "sm", action: say("+1 集", `#+1 ${name}`) }]),
-          { type: "button", style: "secondary", height: "sm", action: say("看完了", `#看完 ${name}`) },
+          ...(isMovie ? [] : e.type === "book"
+            ? [{ type: "button", style: "primary", color: "#C8874A", height: "sm", action: say("+20 頁", `#讀到 ${name} +20`) }]
+            : [{ type: "button", style: "primary", color: "#C8874A", height: "sm", action: say("+1 集", `#+1 ${name}`) }]),
+          { type: "button", style: "secondary", height: "sm", action: say(e.type === "book" ? "讀完了" : "看完了", `#看完 ${name}`) },
         ],
       },
     };
@@ -227,8 +235,15 @@ const TYPE_WORDS: [RegExp, string, string][] = [
   [/^(動畫|動漫|anime|番)$/i, "anime", "動畫"],
   [/^(電影|movie|劇場版)$/i, "movie", "電影"],
   [/^(劇|電視劇|影集|連續劇|韓劇|日劇|台劇|美劇|陸劇|drama)$/i, "drama", "電視劇"],
+  [/^(書|書籍|小說|book)$/i, "book", "書籍"],
 ];
-const TYPE_LABEL: Record<string, string> = { anime: "動畫", movie: "電影", drama: "電視劇" };
+const TYPE_LABEL: Record<string, string> = { anime: "動畫", movie: "電影", drama: "電視劇", book: "書籍" };
+function pageHint(it: Item, nm: string): Msg[] {
+  return [txt(`汪！「${it.title}」是書，用頁數記喔：${progress(it)}\n傳「#讀到 ${nm} 120」記到第 120 頁，或點下面的按鈕往後翻 🐾`, qr(
+    { label: "+10 頁", text: `#讀到 ${nm} +10` }, { label: "+20 頁", text: `#讀到 ${nm} +20` }, { label: "+50 頁", text: `#讀到 ${nm} +50` },
+    { label: "讀完了", text: `#看完 ${nm}` },
+  ))];
+}
 
 async function addWork(title: string, type: string, byUserId: string | null) {
   const now = Date.now();
@@ -255,14 +270,15 @@ const NAMES = ["豆豆", "阿豆", "小豆仔"];
 const isCall = (t: string) => NAMES.some((n) => t.includes(n));
 const HELP = () =>
   [
-    "汪！我是豆豆，會幫你們記追劇進度 🐾",
+    "汪！我是豆豆，會幫你們記追劇和讀書進度 🐾",
     "",
     "#查 作品名稱　問我看到哪了",
     "#+1 作品名稱　看完一集就跟我說",
     "#看完 作品名稱　整部看完了",
     "#觀看中　我把在看的都叼出來",
-    "#新增 動畫／劇／電影 名稱　加一部想看的",
+    "#新增 動畫／劇／電影／書 名稱　加一部想看的",
     "#開始 作品名稱　開始看想看的那一部",
+    "#讀到 書名 120（或 +20）　記錄讀到第幾頁",
     "#（或叫「豆豆」「阿豆」「小豆仔」）　叫出按鈕選單",
     LIFF_URL ? `\n想看完整清單就點這裡汪：${LIFF_URL}` : "",
   ].join("\n").trim();
@@ -294,12 +310,12 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
     if (r.item && g.entries.length > 1) return `汪！${label(r.item)}：${progress(r.item)}`;
     const lines = [g.s.title];
     if (g.entries.length > 1) lines.push(`${g.done} / ${g.goal || g.entries.length} 部已看完`);
-    if (g.cur) lines.push(`${normSt(g.cur.status) === "watching" ? "正在看" : "下一部"}：${label(g.cur, g.s.title)}（${progress(g.cur)}）`);
+    if (g.cur) lines.push(`${normSt(g.cur.status) === "watching" ? (g.cur.type === "book" ? "正在讀" : "正在看") : "下一部"}：${label(g.cur, g.s.title)}（${progress(g.cur)}）`);
     else lines.push(g.s.waiting ? "全部看完了，嗷嗚～一起乖乖等續集 🐾" : "全部看完了，好棒！");
     const nm = g.s.id.startsWith("~") ? (g.cur?.title ?? g.s.title) : g.s.title;
     return [txt("汪！" + lines.join("\n"), g.cur
-      ? qr(...(g.cur.type === "movie" ? [] : [{ label: "+1 集", text: `#+1 ${nm}` }]),
-        { label: "看完了", text: `#看完 ${nm}` }, { label: "👀 觀看中", text: "#觀看中" })
+      ? qr(...(g.cur.type === "movie" ? [] : g.cur.type === "book" ? [{ label: "+20 頁", text: `#讀到 ${nm} +20` }] : [{ label: "+1 集", text: `#+1 ${nm}` }]),
+        { label: g.cur.type === "book" ? "讀完了" : "看完了", text: `#看完 ${nm}` }, { label: "👀 觀看中", text: "#觀看中" })
       : MAIN_QR())];
   }
 
@@ -310,6 +326,7 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
     if (!r.group) return `嗷嗚…翻遍了都找不到「${mm[2]}」耶`;
     if (!it) return `汪？「${r.group.s.title}」沒有正在看或想看的作品耶`;
     if (it.type === "movie") return `汪，「${it.title}」是電影喔，看完傳「#看完 ${it.title}」給我就好`;
+    if (it.type === "book") return pageHint(it, r.group.s.id.startsWith("~") ? it.title : r.group.s.title);
     const ep = (it.ep || 0) + 1;
     const patch: Partial<Item> = { ep };
     if (normSt(it.status) === "plan") patch.status = "watching";
@@ -330,7 +347,35 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
     const patch: Partial<Item> = { status: "done" };
     if (it.type !== "movie" && it.total) patch.ep = it.total;
     await saveItem(it, patch, byUserId);
-    return `嗷嗚～！「${it.title}」看完了，好棒棒 🐾`;
+    return `嗷嗚～！「${it.title}」${it.type === "book" ? "讀" : "看"}完了，好棒棒 🐾`;
+  }
+
+  if ((mm = body.match(/^(讀到|看到|頁)\s*(.+?)\s*([+＋]?\d+)\s*頁?$/))) {
+    const r = find(await loadGroups(), mm[2]);
+    if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
+    if (!r.group) return `嗷嗚…翻遍了都找不到「${mm[2]}」耶`;
+    const it = r.item ?? r.group.cur;
+    if (!it) return `汪？「${r.group.s.title}」沒有正在讀的書耶`;
+    const nm = r.group.s.id.startsWith("~") ? it.title : r.group.s.title;
+    const raw = mm[3].replace("＋", "+");
+    let ep = raw.startsWith("+") ? (it.ep || 0) + parseInt(raw.slice(1), 10) : parseInt(raw, 10);
+    if (it.total) ep = Math.min(ep, it.total);
+    const patch: Partial<Item> = { ep };
+    if (normSt(it.status) === "plan") patch.status = "watching";
+    await saveItem(it, patch, byUserId);
+    const next = { ...it, ...patch };
+    let msg = `汪汪！記好了～${it.title}：${progress(next)} 🐾`;
+    if (it.total && ep >= it.total) msg += `\n是不是讀完了？傳「#看完 ${nm}」我就幫你記起來汪`;
+    return [txt(msg, qr(
+      { label: "+10 頁", text: `#讀到 ${nm} +10` }, { label: "+20 頁", text: `#讀到 ${nm} +20` }, { label: "+50 頁", text: `#讀到 ${nm} +50` },
+      { label: "讀完了", text: `#看完 ${nm}` },
+    ))];
+  }
+  if ((mm = body.match(/^(讀到)\s*(.+)$/))) {
+    const r = find(await loadGroups(), mm[2]);
+    const it = r.item ?? r.group?.cur;
+    if (r.group && it) return pageHint(it, r.group.s.id.startsWith("~") ? it.title : r.group.s.title);
+    return "汪？要像這樣傳：#讀到 書名 120（或 +20 表示往後 20 頁）";
   }
 
   if ((mm = body.match(/^(新增|加入|加)\s*(.*)$/s))) {
@@ -352,12 +397,13 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
         { label: "📺 動畫", text: `#新增 動畫 ${title}` },
         { label: "🎬 電視劇", text: `#新增 劇 ${title}` },
         { label: "🍿 電影", text: `#新增 電影 ${title}` },
+        { label: "📚 書籍", text: `#新增 書 ${title}` },
       ))];
     }
     await addWork(title, type, byUserId);
     return [txt(
-      `汪汪！記下來了～「${title}」（${TYPE_LABEL[type]}）放進想看清單了 🐾\n季數、集數和封面可以請 Claude 幫忙補齊喔`,
-      qr({ label: "▶️ 開始看", text: `#開始 ${title}` }, { label: "👀 觀看中", text: "#觀看中" }),
+      `汪汪！記下來了～「${title}」（${TYPE_LABEL[type]}）放進${type === "book" ? "想讀" : "想看"}清單了 🐾\n${type === "book" ? "作者、頁數" : "季數、集數"}和封面可以請 Claude 幫忙補齊喔`,
+      qr({ label: type === "book" ? "▶️ 開始讀" : "▶️ 開始看", text: `#開始 ${title}` }, { label: "👀 觀看中", text: "#觀看中" }),
     )];
   }
 
@@ -369,9 +415,15 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
     if (!it) return `汪？「${r.group.s.title}」沒有想看的作品耶`;
     const nm = r.group.s.id.startsWith("~") ? it.title : r.group.s.title;
     if (normSt(it.status) === "watching") {
+      if (it.type === "book") return pageHint(it, nm);
       return [txt(`汪！「${label(it)}」本來就在看了喔：${progress(it)}`, qr({ label: "+1 集", text: `#+1 ${nm}` }, { label: "👀 觀看中", text: "#觀看中" }))];
     }
     await saveItem(it, { status: "watching" }, byUserId);
+    if (it.type === "book") {
+      return [txt(`汪汪！開始讀「${it.title}」囉～讀到哪跟我說 🐾`, qr(
+        { label: "+10 頁", text: `#讀到 ${nm} +10` }, { label: "+20 頁", text: `#讀到 ${nm} +20` }, { label: "👀 觀看中", text: "#觀看中" },
+      ))];
+    }
     return [txt(`汪汪！開始看「${label(it)}」囉～看完一集記得跟我說 🐾`, qr(
       ...(it.type === "movie" ? [] : [{ label: "+1 集", text: `#+1 ${nm}` }]),
       { label: "看完了", text: `#看完 ${nm}` }, { label: "👀 觀看中", text: "#觀看中" },
