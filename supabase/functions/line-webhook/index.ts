@@ -5,6 +5,8 @@
 //   #+1 輝夜姬        正在看的那一部加一集
 //   #看完 輝夜姬      把正在看的那一部標記為看完
 //   #觀看中           列出所有觀看中的系列
+//   #新增 動畫 名稱   新增一部想看的作品（只有名稱，詳細資料請 Claude 補）
+//   #開始 名稱        把想看的作品改成觀看中
 //   #說明 或 # 或 豆豆  叫出按鈕選單
 //   #怎麼用            列出文字版指令
 //
@@ -163,6 +165,7 @@ async function saveItem(it: Item, patch: Partial<Item>, byUserId: string | null)
 function menuCard(): Msg {
   const buttons = [
     { type: "button", style: "primary", color: "#C8874A", height: "sm", action: say("👀 現在在看什麼", "#觀看中") },
+    { type: "button", style: "secondary", height: "sm", action: say("➕ 新增作品", "#新增") },
     { type: "button", style: "secondary", height: "sm", action: say("📖 怎麼用", "#怎麼用") },
   ];
   if (LIFF_URL) buttons.splice(1, 0, { type: "button", style: "secondary", height: "sm", action: { type: "uri", label: "📺 打開 App", uri: LIFF_URL } } as never);
@@ -219,6 +222,33 @@ function watchingCarousel(gs: Group[]): Msg {
   };
 }
 
+const newId = (p: string) => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const TYPE_WORDS: [RegExp, string, string][] = [
+  [/^(動畫|動漫|anime|番)$/i, "anime", "動畫"],
+  [/^(電影|movie|劇場版)$/i, "movie", "電影"],
+  [/^(劇|電視劇|影集|連續劇|韓劇|日劇|台劇|美劇|陸劇|drama)$/i, "drama", "電視劇"],
+];
+const TYPE_LABEL: Record<string, string> = { anime: "動畫", movie: "電影", drama: "電視劇" };
+
+async function addWork(title: string, type: string, byUserId: string | null) {
+  const now = Date.now();
+  const sid = newId("s");
+  const s = await sb.from("series").insert({
+    id: sid, updated_by: byUserId,
+    data: { title, type, waiting: false, note: "", cover: "", coverOrig: "", coverData: "", coverFrom: "", crop: null, created: now, updated: now },
+  });
+  if (s.error) throw new Error("db");
+  const w = await sb.from("items").insert({
+    id: newId("w"), updated_by: byUserId,
+    data: {
+      sid, order: 1, title, type, platform: "", status: "plan",
+      season: null, ep: null, total: null, year: null, imdb: null, note: "", rating: 0,
+      cover: "", coverData: "", coverOrig: "", crop: null, created: now, updated: now,
+    },
+  });
+  if (w.error) throw new Error("db");
+}
+
 // ---------- 指令 ----------
 // 訊息裡提到名字就叫出選單
 const NAMES = ["豆豆", "阿豆", "小豆仔"];
@@ -231,6 +261,8 @@ const HELP = () =>
     "#+1 作品名稱　看完一集就跟我說",
     "#看完 作品名稱　整部看完了",
     "#觀看中　我把在看的都叼出來",
+    "#新增 動畫／劇／電影 名稱　加一部想看的",
+    "#開始 作品名稱　開始看想看的那一部",
     "#（或叫「豆豆」「阿豆」「小豆仔」）　叫出按鈕選單",
     LIFF_URL ? `\n想看完整清單就點這裡汪：${LIFF_URL}` : "",
   ].join("\n").trim();
@@ -299,6 +331,51 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
     if (it.type !== "movie" && it.total) patch.ep = it.total;
     await saveItem(it, patch, byUserId);
     return `嗷嗚～！「${it.title}」看完了，好棒棒 🐾`;
+  }
+
+  if ((mm = body.match(/^(新增|加入|加)\s*(.*)$/s))) {
+    let rest = mm[2].trim();
+    let type = "";
+    const first = rest.split(/\s+/)[0] ?? "";
+    for (const [re, t] of TYPE_WORDS) if (re.test(first)) { type = t; rest = rest.slice(first.length).trim(); break; }
+    if (!rest) return "汪？要新增哪一部呢？像這樣傳：\n#新增 動畫 葬送的芙莉蓮\n#新增 電影 沙丘\n#新增 劇 黑暗榮耀";
+    const title = rest.slice(0, 80);
+    const groups = await loadGroups();
+    const nq = norm(title);
+    const dup = groups.find((g) => norm(g.s.title) === nq || g.entries.some((e) => norm(e.title) === nq));
+    if (dup) {
+      const nm = dup.s.id.startsWith("~") ? dup.entries[0].title : dup.s.title;
+      return [txt(`汪！「${nm}」已經在清單裡了喔 🐾`, qr({ label: "查進度", text: `#查 ${nm}` }, { label: "👀 觀看中", text: "#觀看中" }))];
+    }
+    if (!type) {
+      return [txt(`汪？「${title}」是哪一種呢？`, qr(
+        { label: "📺 動畫", text: `#新增 動畫 ${title}` },
+        { label: "🎬 電視劇", text: `#新增 劇 ${title}` },
+        { label: "🍿 電影", text: `#新增 電影 ${title}` },
+      ))];
+    }
+    await addWork(title, type, byUserId);
+    return [txt(
+      `汪汪！記下來了～「${title}」（${TYPE_LABEL[type]}）放進想看清單了 🐾\n季數、集數和封面可以請 Claude 幫忙補齊喔`,
+      qr({ label: "▶️ 開始看", text: `#開始 ${title}` }, { label: "👀 觀看中", text: "#觀看中" }),
+    )];
+  }
+
+  if ((mm = body.match(/^(開始|開始看)\s*(.+)$/))) {
+    const r = find(await loadGroups(), mm[2]);
+    if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
+    if (!r.group) return `嗷嗚…翻遍了都找不到「${mm[2]}」耶`;
+    const it = r.item ?? r.group.cur;
+    if (!it) return `汪？「${r.group.s.title}」沒有想看的作品耶`;
+    const nm = r.group.s.id.startsWith("~") ? it.title : r.group.s.title;
+    if (normSt(it.status) === "watching") {
+      return [txt(`汪！「${label(it)}」本來就在看了喔：${progress(it)}`, qr({ label: "+1 集", text: `#+1 ${nm}` }, { label: "👀 觀看中", text: "#觀看中" }))];
+    }
+    await saveItem(it, { status: "watching" }, byUserId);
+    return [txt(`汪汪！開始看「${label(it)}」囉～看完一集記得跟我說 🐾`, qr(
+      ...(it.type === "movie" ? [] : [{ label: "+1 集", text: `#+1 ${nm}` }]),
+      { label: "看完了", text: `#看完 ${nm}` }, { label: "👀 觀看中", text: "#觀看中" },
+    ))];
   }
 
   return [txt("汪？這個我聽不懂耶…點下面的按鈕看看我會什麼 🐾"), menuCard()];
