@@ -84,7 +84,6 @@
    | `LINE_CHANNEL_SECRET` | 4-2 的 Channel secret |
    | `LINE_CHANNEL_ACCESS_TOKEN` | 4-2 的 Channel access token |
    | `LIFF_URL` | `https://liff.line.me/你的LIFF ID` |
-   | `SB_SECRET_KEY` | Supabase 的 Secret key（`sb_secret_` 開頭，在 Project Settings → API Keys） |
 
 2. **Edge Functions → Deploy a new function → Via Editor**：
    - 名稱填 `auth-line`，把 `supabase/functions/auth-line/index.ts` 整份貼上，按 Deploy。
