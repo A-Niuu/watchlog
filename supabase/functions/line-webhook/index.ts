@@ -141,7 +141,7 @@ async function saveItem(it: Item, patch: Partial<Item>, byUserId: string | null)
 // ---------- 指令 ----------
 const HELP = () =>
   [
-    "汪！我是小豆仔，會幫你們記追劇進度 🐾",
+    "汪！我是豆豆，會幫你們記追劇進度 🐾",
     "",
     "#查 作品名稱　問我看到哪了",
     "#+1 作品名稱　看完一集就跟我說",
@@ -160,7 +160,7 @@ async function handle(text: string, byUserId: string | null): Promise<string | n
 
   if (/^(觀看中|在看什麼|在看)$/.test(body)) {
     const gs = (await loadGroups()).filter((g) => g.entries.some((e) => normSt(e.status) === "watching"));
-    if (!gs.length) return "汪…現在沒有在看的作品耶，要不要開一部新的？";
+    if (!gs.length) return "嗷嗚…現在沒有在看的作品耶，要不要開一部新的？";
     return "汪汪！現在在看的有：\n" + gs.map((g) => {
       const e = g.entries.find((x) => normSt(x.status) === "watching")!;
       return `・${label(e, g.s.title)}：${progress(e)}`;
@@ -170,13 +170,13 @@ async function handle(text: string, byUserId: string | null): Promise<string | n
   if ((mm = body.match(/^(查|查詢)\s*(.+)$/))) {
     const r = find(await loadGroups(), mm[2]);
     if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
-    if (!r.group) return `汪嗚…翻遍了都找不到「${mm[2]}」耶`;
+    if (!r.group) return `嗷嗚…翻遍了都找不到「${mm[2]}」耶`;
     const g = r.group;
     if (r.item && g.entries.length > 1) return `汪！${label(r.item)}：${progress(r.item)}`;
     const lines = [g.s.title];
     if (g.entries.length > 1) lines.push(`${g.done} / ${g.goal || g.entries.length} 部已看完`);
     if (g.cur) lines.push(`${normSt(g.cur.status) === "watching" ? "正在看" : "下一部"}：${label(g.cur, g.s.title)}（${progress(g.cur)}）`);
-    else lines.push(g.s.waiting ? "全部看完了，一起乖乖等續集 🐾" : "全部看完了，好棒！");
+    else lines.push(g.s.waiting ? "全部看完了，嗷嗚～一起乖乖等續集 🐾" : "全部看完了，好棒！");
     return "汪！" + lines.join("\n");
   }
 
@@ -184,7 +184,7 @@ async function handle(text: string, byUserId: string | null): Promise<string | n
     const r = find(await loadGroups(), mm[2]);
     if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
     const it = r.item ?? r.group?.cur;
-    if (!r.group) return `汪嗚…翻遍了都找不到「${mm[2]}」耶`;
+    if (!r.group) return `嗷嗚…翻遍了都找不到「${mm[2]}」耶`;
     if (!it) return `汪？「${r.group.s.title}」沒有正在看或想看的作品耶`;
     if (it.type === "movie") return `汪，「${it.title}」是電影喔，看完傳「#看完 ${it.title}」給我就好`;
     const ep = (it.ep || 0) + 1;
@@ -200,13 +200,13 @@ async function handle(text: string, byUserId: string | null): Promise<string | n
   if ((mm = body.match(/^(看完|看完了)\s*(.+)$/))) {
     const r = find(await loadGroups(), mm[2]);
     if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
-    if (!r.group) return `汪嗚…翻遍了都找不到「${mm[2]}」耶`;
+    if (!r.group) return `嗷嗚…翻遍了都找不到「${mm[2]}」耶`;
     const it = r.item ?? r.group.cur;
     if (!it) return `汪？「${r.group.s.title}」沒有正在看的作品耶`;
     const patch: Partial<Item> = { status: "done" };
     if (it.type !== "movie" && it.total) patch.ep = it.total;
     await saveItem(it, patch, byUserId);
-    return `汪汪汪！「${it.title}」看完了，好棒棒 🐾`;
+    return `嗷嗚～！「${it.title}」看完了，好棒棒 🐾`;
   }
 
   return `汪？這個我聽不懂耶…傳「#說明」看看我會什麼`;
@@ -232,7 +232,7 @@ Deno.serve(async (req) => {
       const out = await handle(text, member.user_id ?? null);
       if (out) await reply(ev.replyToken, out);
     } catch (_e) {
-      if (ev.replyToken) await reply(ev.replyToken, "汪嗚…我好像跌倒了，等一下再試一次好嗎？");
+      if (ev.replyToken) await reply(ev.replyToken, "嗷嗚…我好像跌倒了，等一下再試一次好嗎？");
     }
   }
   return new Response("ok");
