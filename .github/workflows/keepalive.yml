@@ -1,0 +1,34 @@
+# 每 3 天存取一次 Supabase，避免免費專案因為一週沒有活動被暫停。
+# 網址和 publishable key 本來就是公開的，可以直接寫在這裡。
+# 另外：GitHub 會停用 60 天沒有任何更新的公開專案排程，所以每次執行也會在
+# keepalive 分支記一筆時間，讓排程一直保持啟用。
+name: keepalive
+
+on:
+  schedule:
+    - cron: "17 3 */3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  SUPABASE_URL: https://jytlubiozorsdnssfxae.supabase.co
+  SUPABASE_KEY: sb_publishable_AwQAFBf-SumXN5rKgFtJDQ_LokU6sND
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 存取 Supabase
+        run: |
+          curl -sS -o /dev/null -w "%{http_code}\n" \
+            "$SUPABASE_URL/rest/v1/series?select=id&limit=1" \
+            -H "apikey: $SUPABASE_KEY"
+      - name: 在 keepalive 分支記錄時間
+        run: |
+          git init -q keep && cd keep
+          git config user.name "keepalive" && git config user.email "keepalive@users.noreply.github.com"
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > last-run.txt
+          git add last-run.txt && git commit -qm "keepalive $(date -u +%F)"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:keepalive
