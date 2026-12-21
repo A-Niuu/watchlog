@@ -5,7 +5,8 @@
 //   #+1 輝夜姬        正在看的那一部加一集
 //   #看完 輝夜姬      把正在看的那一部標記為看完
 //   #觀看中           列出所有觀看中的系列
-//   #說明             列出指令和 App 連結
+//   #說明 或 # 或 豆豆  叫出按鈕選單
+//   #怎麼用            列出文字版指令
 //
 // 需要的環境變數（Secrets）：
 //   LINE_CHANNEL_SECRET         Messaging API Channel 的 Channel secret
@@ -48,13 +49,31 @@ async function validSignature(body: string, signature: string | null) {
   return expected === signature;
 }
 
-async function reply(replyToken: string, text: string) {
-  await fetch("https://api.line.me/v2/bot/message/reply", {
+// deno-lint-ignore no-explicit-any
+type Msg = Record<string, any>;
+
+async function reply(replyToken: string, messages: Msg[]) {
+  const res = await fetch("https://api.line.me/v2/bot/message/reply", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${TOKEN}` },
-    body: JSON.stringify({ replyToken, messages: [{ type: "text", text: text.slice(0, 4900) }] }),
+    body: JSON.stringify({ replyToken, messages: messages.slice(0, 5) }),
   });
+  if (!res.ok) console.error("reply failed", res.status, await res.text());
 }
+
+// ---------- 按鈕 ----------
+const cut = (t: string, n: number) => (t.length > n ? t.slice(0, n - 1) + "…" : t);
+// 點了會用使用者的名義送出一行指令
+const say = (label: string, text: string) => ({ type: "message", label: cut(label, 20), text: cut(text, 300) });
+const qr = (...items: { label: string; text: string }[]) => ({
+  items: items.slice(0, 13).map((a) => ({ type: "action", action: say(a.label, a.text) })),
+});
+const MAIN_QR = () => qr({ label: "👀 觀看中", text: "#觀看中" }, { label: "🐾 選單", text: "#" });
+const txt = (text: string, quickReply = MAIN_QR()): Msg => ({ type: "text", text: text.slice(0, 4900), quickReply });
+
+const SB_URL = Deno.env.get("SUPABASE_URL")!;
+const coverUrl = (id?: string) =>
+  id && /^[\w.-]+$/.test(id) ? `${SB_URL}/storage/v1/object/public/covers/${encodeURIComponent(id)}` : "";
 
 // ---------- 資料 ----------
 type Item = {
@@ -62,7 +81,8 @@ type Item = {
   season?: number | null; ep?: number | null; total?: number | null;
   year?: number | null; order?: number | null; created?: number; updated?: number;
 };
-type Series = { id: string; title: string; waiting?: boolean };
+type Series = { id: string; title: string; waiting?: boolean; cover?: string };
+type ItemC = Item & { cover?: string };
 type Group = { s: Series; entries: Item[]; cur: Item | null; done: number; goal: number };
 
 const ESL: Record<string, string> = { watching: "觀看中", plan: "想看", done: "已看完", dropped: "棄坑", skip: "不打算看" };
@@ -117,11 +137,12 @@ function find(groups: Group[], q: string): { group?: Group; item?: Item; many?: 
   const nq = norm(q);
   if (!nq) return {};
   const itemHits = groups.flatMap((g) => g.entries.filter((e) => norm(e.title).includes(nq)).map((e) => ({ g, e })));
-  const exactItem = itemHits.filter((h) => norm(h.e.title) === nq);
-  if (exactItem.length === 1) return { group: exactItem[0].g, item: exactItem[0].e };
   const seriesHits = groups.filter((g) => norm(g.s.title).includes(nq));
   const exactSeries = seriesHits.filter((g) => norm(g.s.title) === nq);
+  // 系列名稱完全相同時以系列為準（才會對到正在看的那一季）
   if (exactSeries.length === 1) return { group: exactSeries[0] };
+  const exactItem = itemHits.filter((h) => norm(h.e.title) === nq);
+  if (exactItem.length === 1) return { group: exactItem[0].g, item: exactItem[0].e };
   if (seriesHits.length === 1) return { group: seriesHits[0] };
   const byItem = [...new Set(itemHits.map((h) => h.g))];
   if (!seriesHits.length && byItem.length === 1) {
@@ -138,6 +159,66 @@ async function saveItem(it: Item, patch: Partial<Item>, byUserId: string | null)
   if (error) throw new Error("db");
 }
 
+// ---------- 卡片 ----------
+function menuCard(): Msg {
+  const buttons = [
+    { type: "button", style: "primary", color: "#C8874A", height: "sm", action: say("👀 現在在看什麼", "#觀看中") },
+    { type: "button", style: "secondary", height: "sm", action: say("📖 怎麼用", "#怎麼用") },
+  ];
+  if (LIFF_URL) buttons.splice(1, 0, { type: "button", style: "secondary", height: "sm", action: { type: "uri", label: "📺 打開 App", uri: LIFF_URL } } as never);
+  return {
+    type: "flex",
+    altText: "汪！我是豆豆，要做什麼呢？",
+    contents: {
+      type: "bubble",
+      size: "kilo",
+      body: {
+        type: "box", layout: "vertical", spacing: "sm",
+        contents: [
+          { type: "text", text: "汪！我是豆豆 🐾", weight: "bold", size: "lg" },
+          { type: "text", text: "會幫你們記追劇進度，要做什麼呢？", size: "sm", color: "#888888", wrap: true },
+        ],
+      },
+      footer: { type: "box", layout: "vertical", spacing: "sm", contents: buttons },
+    },
+  };
+}
+
+function watchingCarousel(gs: Group[]): Msg {
+  const bubbles = gs.slice(0, 12).map((g) => {
+    const e = g.entries.find((x) => normSt(x.status) === "watching")!;
+    const cover = coverUrl(g.s.cover) || coverUrl(g.entries.map((x) => (x as ItemC).cover).find((c) => coverUrl(c)));
+    const name = g.s.id.startsWith("~") ? e.title : g.s.title;
+    const isMovie = e.type === "movie";
+    const bubble: Msg = {
+      type: "bubble",
+      size: "micro",
+      body: {
+        type: "box", layout: "vertical", spacing: "xs",
+        contents: [
+          { type: "text", text: label(e, g.s.title), weight: "bold", size: "sm", wrap: true, maxLines: 2 },
+          { type: "text", text: progress(e), size: "xs", color: "#C8874A" },
+        ],
+      },
+      footer: {
+        type: "box", layout: "vertical", spacing: "xs",
+        contents: [
+          ...(isMovie ? [] : [{ type: "button", style: "primary", color: "#C8874A", height: "sm", action: say("+1 集", `#+1 ${name}`) }]),
+          { type: "button", style: "secondary", height: "sm", action: say("看完了", `#看完 ${name}`) },
+        ],
+      },
+    };
+    if (cover) bubble.hero = { type: "image", url: cover, size: "full", aspectRatio: "3:4", aspectMode: "cover" };
+    return bubble;
+  });
+  return {
+    type: "flex",
+    altText: `汪汪！現在在看 ${gs.length} 部`,
+    contents: { type: "carousel", contents: bubbles },
+    quickReply: MAIN_QR(),
+  };
+}
+
 // ---------- 指令 ----------
 const HELP = () =>
   [
@@ -147,24 +228,27 @@ const HELP = () =>
     "#+1 作品名稱　看完一集就跟我說",
     "#看完 作品名稱　整部看完了",
     "#觀看中　我把在看的都叼出來",
+    "#（或直接叫「豆豆」）　叫出按鈕選單",
     LIFF_URL ? `\n想看完整清單就點這裡汪：${LIFF_URL}` : "",
   ].join("\n").trim();
 
-async function handle(text: string, byUserId: string | null): Promise<string | null> {
+async function handle(text: string, byUserId: string | null): Promise<Msg[] | string | null> {
   const m = text.match(/^[#＃]\s*(.*)$/s);
   if (!m) return null;
   const body = m[1].trim();
   let mm: RegExpMatchArray | null;
 
-  if (/^(說明|指令|help)$/i.test(body)) return HELP();
+  if (body === "" || /^(說明|選單|指令|help|menu|豆豆)$/i.test(body)) return [menuCard()];
+  if (/^(怎麼用|用法)$/.test(body)) return HELP();
 
   if (/^(觀看中|在看什麼|在看)$/.test(body)) {
     const gs = (await loadGroups()).filter((g) => g.entries.some((e) => normSt(e.status) === "watching"));
     if (!gs.length) return "嗷嗚…現在沒有在看的作品耶，要不要開一部新的？";
-    return "汪汪！現在在看的有：\n" + gs.map((g) => {
-      const e = g.entries.find((x) => normSt(x.status) === "watching")!;
-      return `・${label(e, g.s.title)}：${progress(e)}`;
-    }).join("\n") + "\n\n看完一集記得跟我說喔 🐾";
+    const out: Msg[] = [watchingCarousel(gs)];
+    if (gs.length > 12) {
+      out.unshift(txt("汪汪！在看的太多了，先叼前 12 部出來 🐾\n" + gs.slice(12).map((g) => "・" + g.s.title).join("\n")));
+    }
+    return out;
   }
 
   if ((mm = body.match(/^(查|查詢)\s*(.+)$/))) {
@@ -177,7 +261,11 @@ async function handle(text: string, byUserId: string | null): Promise<string | n
     if (g.entries.length > 1) lines.push(`${g.done} / ${g.goal || g.entries.length} 部已看完`);
     if (g.cur) lines.push(`${normSt(g.cur.status) === "watching" ? "正在看" : "下一部"}：${label(g.cur, g.s.title)}（${progress(g.cur)}）`);
     else lines.push(g.s.waiting ? "全部看完了，嗷嗚～一起乖乖等續集 🐾" : "全部看完了，好棒！");
-    return "汪！" + lines.join("\n");
+    const nm = g.s.id.startsWith("~") ? (g.cur?.title ?? g.s.title) : g.s.title;
+    return [txt("汪！" + lines.join("\n"), g.cur
+      ? qr(...(g.cur.type === "movie" ? [] : [{ label: "+1 集", text: `#+1 ${nm}` }]),
+        { label: "看完了", text: `#看完 ${nm}` }, { label: "👀 觀看中", text: "#觀看中" })
+      : MAIN_QR())];
   }
 
   if ((mm = body.match(/^(\+1|＋1)\s*(.+)$/))) {
@@ -194,7 +282,8 @@ async function handle(text: string, byUserId: string | null): Promise<string | n
     const next = { ...it, ...patch };
     let msg = `汪汪！記好了～${label(it)}：${progress(next)} 🐾`;
     if (it.total && ep >= it.total) msg += `\n這季是不是看完了？傳「#看完 ${it.title}」我就幫你記起來汪`;
-    return msg;
+    const nm = r.group.s.id.startsWith("~") ? it.title : r.group.s.title;
+    return [txt(msg, qr({ label: "再 +1", text: `#+1 ${nm}` }, { label: "看完了", text: `#看完 ${nm}` }, { label: "👀 觀看中", text: "#觀看中" }))];
   }
 
   if ((mm = body.match(/^(看完|看完了)\s*(.+)$/))) {
@@ -209,7 +298,7 @@ async function handle(text: string, byUserId: string | null): Promise<string | n
     return `嗷嗚～！「${it.title}」看完了，好棒棒 🐾`;
   }
 
-  return `汪？這個我聽不懂耶…傳「#說明」看看我會什麼`;
+  return [txt("汪？這個我聽不懂耶…點下面的按鈕看看我會什麼 🐾"), menuCard()];
 }
 
 Deno.serve(async (req) => {
@@ -223,16 +312,17 @@ Deno.serve(async (req) => {
     try {
       if (ev.type !== "message" || ev.message?.type !== "text" || !ev.replyToken) continue;
       const text: string = ev.message.text.trim();
-      if (!/^[#＃]/.test(text)) continue; // 平常聊天不理
+      if (!/^[#＃]/.test(text) && text !== "豆豆") continue; // 平常聊天不理
       const lineId: string | undefined = ev.source?.userId;
       if (!lineId) continue;
       const { data: member } = await sb.from("members")
         .select("user_id,approved").eq("line_user_id", lineId).maybeSingle();
       if (!member?.approved) continue; // 不是成員就不理
-      const out = await handle(text, member.user_id ?? null);
-      if (out) await reply(ev.replyToken, out);
+      const out = await handle(text === "豆豆" ? "#" : text, member.user_id ?? null);
+      if (out) await reply(ev.replyToken, typeof out === "string" ? [txt(out)] : out);
     } catch (_e) {
-      if (ev.replyToken) await reply(ev.replyToken, "嗷嗚…我好像跌倒了，等一下再試一次好嗎？");
+      console.error(_e);
+      if (ev.replyToken) await reply(ev.replyToken, [txt("嗷嗚…我好像跌倒了，等一下再試一次好嗎？")]);
     }
   }
   return new Response("ok");
