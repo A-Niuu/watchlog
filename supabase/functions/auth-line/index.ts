@@ -5,17 +5,27 @@
 //
 // 需要的環境變數（Secrets）：
 //   LINE_LOGIN_CHANNEL_ID   LINE Login Channel 的 Channel ID
-//   SB_SECRET_KEY           Supabase 的 Secret key（sb_secret_ 開頭）；沒設定時改用自動提供的舊版金鑰
-//   SUPABASE_URL 由 Supabase 自動提供
+//   SUPABASE_URL、SUPABASE_SECRET_KEYS 由 Supabase 自動提供
 //
 // 部署：supabase functions deploy auth-line --no-verify-jwt
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const CHANNEL_ID = Deno.env.get("LINE_LOGIN_CHANNEL_ID")!;
+// 管理金鑰：優先用 Supabase 自動提供的新版 Secret key，沒有的話才用舊版金鑰
+function secretKey(): string {
+  const own = Deno.env.get("SB_SECRET_KEY");
+  if (own) return own;
+  try {
+    const keys = JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") ?? "{}");
+    const k = keys.default ?? Object.values(keys)[0];
+    if (typeof k === "string" && k) return k;
+  } catch { /* 改用舊版 */ }
+  return Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+}
 const sb = createClient(
   Deno.env.get("SUPABASE_URL")!,
-  (Deno.env.get("SB_SECRET_KEY") || Deno.env.get("SUPABASE_SERVICE_ROLE_KEY"))!,
+  secretKey(),
   { auth: { persistSession: false, autoRefreshToken: false } },
 );
 
