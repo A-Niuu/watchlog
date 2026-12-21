@@ -1,0 +1,8 @@
+# 只在用 Supabase CLI 部署時需要；用後台網頁部署可以忽略這個檔案。
+project_id = "watchlog"
+
+[functions.auth-line]
+verify_jwt = false
+
+[functions.line-webhook]
+verify_jwt = false
