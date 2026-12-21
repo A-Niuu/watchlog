@@ -273,8 +273,9 @@ const TYPE_WORDS: [RegExp, string, string][] = [
   [/^(電影|movie|劇場版)$/i, "movie", "電影"],
   [/^(劇|電視劇|影集|連續劇|韓劇|日劇|台劇|美劇|陸劇|drama)$/i, "drama", "電視劇"],
   [/^(書|書籍|小說|book)$/i, "book", "書籍"],
+  [/^(綜藝|節目|綜藝節目|實境秀|韓綜|台綜|日綜|variety)$/i, "variety", "綜藝"],
 ];
-const TYPE_LABEL: Record<string, string> = { anime: "動畫", movie: "電影", drama: "電視劇", book: "書籍" };
+const TYPE_LABEL: Record<string, string> = { anime: "動畫", movie: "電影", drama: "電視劇", book: "書籍", variety: "綜藝" };
 function pageHint(it: Item, nm: string): Msg[] {
   return [txt(`汪！「${it.title}」是書，用頁數記喔：${progress(it)}\n傳「#讀到 ${nm} 120」記到第 120 頁，或點下面的按鈕往後翻 🐾`, qr(
     { label: "+10 頁", text: `#讀到 ${nm} +10` }, { label: "+20 頁", text: `#讀到 ${nm} +20` }, { label: "+50 頁", text: `#讀到 ${nm} +50` },
@@ -313,7 +314,7 @@ const HELP = () =>
     "#+1 作品名稱　看完一集就跟我說",
     "#看完 作品名稱　整部看完了",
     "#觀看中　我把在看的都叼出來",
-    "#新增 動畫／劇／電影／書 名稱　加一部想看的",
+    "#新增 動畫／劇／綜藝／電影／書 名稱　加一部想看的",
     "#開始 作品名稱　開始看想看的那一部",
     "#讀到 書名 120（或 +20）　記錄讀到第幾頁",
     "#各自 作品名稱　兩個人各自記進度（#共用 改回一起記）",
@@ -434,6 +435,7 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
       return [txt(`汪？「${title}」是哪一種呢？`, qr(
         { label: "📺 動畫", text: `#新增 動畫 ${title}` },
         { label: "🎬 電視劇", text: `#新增 劇 ${title}` },
+        { label: "🎤 綜藝", text: `#新增 綜藝 ${title}` },
         { label: "🍿 電影", text: `#新增 電影 ${title}` },
         { label: "📚 書籍", text: `#新增 書 ${title}` },
       ))];
