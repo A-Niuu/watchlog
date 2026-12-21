@@ -141,12 +141,13 @@ async function saveItem(it: Item, patch: Partial<Item>, byUserId: string | null)
 // ---------- 指令 ----------
 const HELP = () =>
   [
-    "觀看紀錄指令：",
-    "#查 作品名稱　查進度",
-    "#+1 作品名稱　正在看的那一部加一集",
-    "#看完 作品名稱　把正在看的那一部標記為看完",
-    "#觀看中　列出觀看中的系列",
-    LIFF_URL ? `\n打開 App：${LIFF_URL}` : "",
+    "汪！我是小豆仔，會幫你們記追劇進度 🐾",
+    "",
+    "#查 作品名稱　問我看到哪了",
+    "#+1 作品名稱　看完一集就跟我說",
+    "#看完 作品名稱　整部看完了",
+    "#觀看中　我把在看的都叼出來",
+    LIFF_URL ? `\n想看完整清單就點這裡汪：${LIFF_URL}` : "",
   ].join("\n").trim();
 
 async function handle(text: string, byUserId: string | null): Promise<string | null> {
@@ -159,56 +160,56 @@ async function handle(text: string, byUserId: string | null): Promise<string | n
 
   if (/^(觀看中|在看什麼|在看)$/.test(body)) {
     const gs = (await loadGroups()).filter((g) => g.entries.some((e) => normSt(e.status) === "watching"));
-    if (!gs.length) return "目前沒有觀看中的作品。";
-    return "觀看中：\n" + gs.map((g) => {
+    if (!gs.length) return "汪…現在沒有在看的作品耶，要不要開一部新的？";
+    return "汪汪！現在在看的有：\n" + gs.map((g) => {
       const e = g.entries.find((x) => normSt(x.status) === "watching")!;
       return `・${label(e, g.s.title)}：${progress(e)}`;
-    }).join("\n");
+    }).join("\n") + "\n\n看完一集記得跟我說喔 🐾";
   }
 
   if ((mm = body.match(/^(查|查詢)\s*(.+)$/))) {
     const r = find(await loadGroups(), mm[2]);
-    if (r.many) return `找到好幾個，請打完整一點的名稱：\n${r.many.map((t) => "・" + t).join("\n")}`;
-    if (!r.group) return `找不到「${mm[2]}」。`;
+    if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
+    if (!r.group) return `汪嗚…翻遍了都找不到「${mm[2]}」耶`;
     const g = r.group;
-    if (r.item && g.entries.length > 1) return `${label(r.item)}：${progress(r.item)}`;
+    if (r.item && g.entries.length > 1) return `汪！${label(r.item)}：${progress(r.item)}`;
     const lines = [g.s.title];
     if (g.entries.length > 1) lines.push(`${g.done} / ${g.goal || g.entries.length} 部已看完`);
     if (g.cur) lines.push(`${normSt(g.cur.status) === "watching" ? "正在看" : "下一部"}：${label(g.cur, g.s.title)}（${progress(g.cur)}）`);
-    else lines.push(g.s.waiting ? "全部看完了，等續集中" : "全部看完了");
-    return lines.join("\n");
+    else lines.push(g.s.waiting ? "全部看完了，一起乖乖等續集 🐾" : "全部看完了，好棒！");
+    return "汪！" + lines.join("\n");
   }
 
   if ((mm = body.match(/^(\+1|＋1)\s*(.+)$/))) {
     const r = find(await loadGroups(), mm[2]);
-    if (r.many) return `找到好幾個，請打完整一點的名稱：\n${r.many.map((t) => "・" + t).join("\n")}`;
+    if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
     const it = r.item ?? r.group?.cur;
-    if (!r.group) return `找不到「${mm[2]}」。`;
-    if (!it) return `「${r.group.s.title}」沒有正在看或想看的作品。`;
-    if (it.type === "movie") return `「${it.title}」是電影，看完請傳「#看完 ${it.title}」。`;
+    if (!r.group) return `汪嗚…翻遍了都找不到「${mm[2]}」耶`;
+    if (!it) return `汪？「${r.group.s.title}」沒有正在看或想看的作品耶`;
+    if (it.type === "movie") return `汪，「${it.title}」是電影喔，看完傳「#看完 ${it.title}」給我就好`;
     const ep = (it.ep || 0) + 1;
     const patch: Partial<Item> = { ep };
     if (normSt(it.status) === "plan") patch.status = "watching";
     await saveItem(it, patch, byUserId);
     const next = { ...it, ...patch };
-    let msg = `${label(it)}：${progress(next)}`;
-    if (it.total && ep >= it.total) msg += `\n這季看完了嗎？可以傳「#看完 ${it.title}」`;
+    let msg = `汪汪！記好了～${label(it)}：${progress(next)} 🐾`;
+    if (it.total && ep >= it.total) msg += `\n這季是不是看完了？傳「#看完 ${it.title}」我就幫你記起來汪`;
     return msg;
   }
 
   if ((mm = body.match(/^(看完|看完了)\s*(.+)$/))) {
     const r = find(await loadGroups(), mm[2]);
-    if (r.many) return `找到好幾個，請打完整一點的名稱：\n${r.many.map((t) => "・" + t).join("\n")}`;
-    if (!r.group) return `找不到「${mm[2]}」。`;
+    if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
+    if (!r.group) return `汪嗚…翻遍了都找不到「${mm[2]}」耶`;
     const it = r.item ?? r.group.cur;
-    if (!it) return `「${r.group.s.title}」沒有正在看的作品。`;
+    if (!it) return `汪？「${r.group.s.title}」沒有正在看的作品耶`;
     const patch: Partial<Item> = { status: "done" };
     if (it.type !== "movie" && it.total) patch.ep = it.total;
     await saveItem(it, patch, byUserId);
-    return `已把「${it.title}」標記為看完。`;
+    return `汪汪汪！「${it.title}」看完了，好棒棒 🐾`;
   }
 
-  return `看不懂這個指令。傳「#說明」可以看所有指令。`;
+  return `汪？這個我聽不懂耶…傳「#說明」看看我會什麼`;
 }
 
 Deno.serve(async (req) => {
@@ -231,7 +232,7 @@ Deno.serve(async (req) => {
       const out = await handle(text, member.user_id ?? null);
       if (out) await reply(ev.replyToken, out);
     } catch (_e) {
-      if (ev.replyToken) await reply(ev.replyToken, "出了點問題，請稍後再試。");
+      if (ev.replyToken) await reply(ev.replyToken, "汪嗚…我好像跌倒了，等一下再試一次好嗎？");
     }
   }
   return new Response("ok");
