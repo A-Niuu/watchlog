@@ -220,6 +220,9 @@ function watchingCarousel(gs: Group[]): Msg {
 }
 
 // ---------- 指令 ----------
+// 直接叫名字也能叫出選單（可以加驚嘆號、波浪號等）
+const NAMES = ["豆豆", "阿豆", "小豆仔"];
+const isCall = (t: string) => NAMES.includes(t.replace(/[\s!！~～?？。.、,，]+$/g, "").replace(/^[\s]+/, ""));
 const HELP = () =>
   [
     "汪！我是豆豆，會幫你們記追劇進度 🐾",
@@ -228,7 +231,7 @@ const HELP = () =>
     "#+1 作品名稱　看完一集就跟我說",
     "#看完 作品名稱　整部看完了",
     "#觀看中　我把在看的都叼出來",
-    "#（或直接叫「豆豆」）　叫出按鈕選單",
+    "#（或叫「豆豆」「阿豆」「小豆仔」）　叫出按鈕選單",
     LIFF_URL ? `\n想看完整清單就點這裡汪：${LIFF_URL}` : "",
   ].join("\n").trim();
 
@@ -238,7 +241,7 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
   const body = m[1].trim();
   let mm: RegExpMatchArray | null;
 
-  if (body === "" || /^(說明|選單|指令|help|menu|豆豆)$/i.test(body)) return [menuCard()];
+  if (body === "" || /^(說明|選單|指令|help|menu|豆豆|阿豆|小豆仔)$/i.test(body)) return [menuCard()];
   if (/^(怎麼用|用法)$/.test(body)) return HELP();
 
   if (/^(觀看中|在看什麼|在看)$/.test(body)) {
@@ -312,13 +315,13 @@ Deno.serve(async (req) => {
     try {
       if (ev.type !== "message" || ev.message?.type !== "text" || !ev.replyToken) continue;
       const text: string = ev.message.text.trim();
-      if (!/^[#＃]/.test(text) && text !== "豆豆") continue; // 平常聊天不理
+      if (!/^[#＃]/.test(text) && !isCall(text)) continue; // 平常聊天不理
       const lineId: string | undefined = ev.source?.userId;
       if (!lineId) continue;
       const { data: member } = await sb.from("members")
         .select("user_id,approved").eq("line_user_id", lineId).maybeSingle();
       if (!member?.approved) continue; // 不是成員就不理
-      const out = await handle(text === "豆豆" ? "#" : text, member.user_id ?? null);
+      const out = await handle(isCall(text) ? "#" : text, member.user_id ?? null);
       if (out) await reply(ev.replyToken, typeof out === "string" ? [txt(out)] : out);
     } catch (_e) {
       console.error(_e);
