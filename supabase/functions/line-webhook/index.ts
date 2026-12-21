@@ -220,9 +220,9 @@ function watchingCarousel(gs: Group[]): Msg {
 }
 
 // ---------- 指令 ----------
-// 直接叫名字也能叫出選單（可以加驚嘆號、波浪號等）
+// 訊息裡提到名字就叫出選單
 const NAMES = ["豆豆", "阿豆", "小豆仔"];
-const isCall = (t: string) => NAMES.includes(t.replace(/[\s!！~～?？。.、,，]+$/g, "").replace(/^[\s]+/, ""));
+const isCall = (t: string) => NAMES.some((n) => t.includes(n));
 const HELP = () =>
   [
     "汪！我是豆豆，會幫你們記追劇進度 🐾",
@@ -321,7 +321,7 @@ Deno.serve(async (req) => {
       const { data: member } = await sb.from("members")
         .select("user_id,approved").eq("line_user_id", lineId).maybeSingle();
       if (!member?.approved) continue; // 不是成員就不理
-      const out = await handle(isCall(text) ? "#" : text, member.user_id ?? null);
+      const out = await handle(/^[#＃]/.test(text) ? text : "#", member.user_id ?? null);
       if (out) await reply(ev.replyToken, typeof out === "string" ? [txt(out)] : out);
     } catch (_e) {
       console.error(_e);
