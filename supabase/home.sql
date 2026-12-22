@@ -38,6 +38,10 @@ create table if not exists public.trip_plans (
   note    text not null
 );
 
+-- sheet：連結的 Google 試算表（檔案ID:分頁ID）；src：chat 在群組加的、sheet 從試算表讀來的
+alter table public.trips add column if not exists sheet text;
+alter table public.trip_plans add column if not exists src text not null default 'chat' check (src in ('chat','sheet'));
+
 -- 只有機器人能碰，登入 App 的人和外人都讀不到
 alter table public.shopping enable row level security;
 alter table public.special_days enable row level security;
@@ -46,6 +50,21 @@ alter table public.trips enable row level security;
 alter table public.trip_plans enable row level security;
 revoke all on public.shopping, public.special_days, public.special_day_reminders, public.trips, public.trip_plans from anon, authenticated;
 grant select, insert, update, delete on public.shopping, public.special_days, public.special_day_reminders, public.trips, public.trip_plans to service_role;
+
+-- 用試算表的內容整批換掉上次讀到的，群組裡加的不動
+create or replace function public.replace_sheet_plans(p_trip bigint, p_rows jsonb)
+returns void language plpgsql set search_path = ''
+as $$
+begin
+  perform pg_advisory_xact_lock(4582028, p_trip::int);
+  delete from public.trip_plans where trip_id = p_trip and src = 'sheet';
+  insert into public.trip_plans(trip_id, d, t, note, src)
+  select p_trip, (x->>'d')::date, x->>'t', x->>'note', 'sheet'
+  from jsonb_array_elements(p_rows) with ordinality r(x, o) order by o;
+end;
+$$;
+revoke all on function public.replace_sheet_plans(bigint, jsonb) from public, anon, authenticated;
+grant execute on function public.replace_sheet_plans(bigint, jsonb) to service_role;
 
 -- 下一次是哪一天（2/29 在平年算 2/28）
 create or replace function public.next_occurrence(d date, kind text, today date)
