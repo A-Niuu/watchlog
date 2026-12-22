@@ -141,6 +141,7 @@ type Item = {
   rating?: number;
   seen?: number[]; // 綜藝：看過的集數（跳著看），存這一季的第幾集
   epFrom?: number | null; // 綜藝：這一季第一集的官方 EP 編號，顯示和輸入都用官方編號
+  epNames?: (string | null)[] | null; // 綜藝：每集名稱，「｜」後面是單集標題
   // 各自記進度：per[user_id] 放每個人自己的 status、ep、rating、seen
   split?: boolean; per?: Record<string, { status?: string; ep?: number | null; rating?: number; seen?: number[]; updated?: number }>;
   _raw?: Item;
@@ -360,8 +361,12 @@ function parseEps(s: string): number[] {
 const epOff = (it: Item) => (it.epFrom || 1) - 1;
 const inRange = (it: Item, ep: number) => ep > epOff(it) && (!it.total || ep <= epOff(it) + it.total);
 // 第幾集 → 官方編號的寫法
+const epName = (it: Item, e: number) => (it.epNames?.[e - 1] ?? "").split("｜")[0].trim();
 const epText = (it: Item, eps: number[]) =>
-  it.epFrom ? `EP.${eps.map((e) => e + epOff(it)).join("、")}` : `第 ${eps.join("、")} 集`;
+  it.epNames?.length ? eps.map((e) => `第 ${e + epOff(it)} 集${epName(it, e) ? `（${epName(it, e)}）` : ""}`).join("、")
+    : it.epFrom ? `EP.${eps.map((e) => e + epOff(it)).join("、")}` : `第 ${eps.join("、")} 集`;
+// 只比文字和數字，標點和引號打得不一樣也沒關係
+const bare = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 async function markSeen(it: Item, g: Group, eps: number[], byUserId: string | null): Promise<Msg[]> {
   const nm = it.title; // 綜藝一年一季，用作品名稱才不會記錯年份
   const before = new Set(it.seen ?? []);
@@ -379,9 +384,9 @@ async function markSeen(it: Item, g: Group, eps: number[], byUserId: string | nu
   if (patch.status === "done" && added.length) msg += "\n嗷嗚～這一年的全部看完了，好棒棒！";
   msg += otherText(it, byUserId);
   const miss = it.total ? Array.from({ length: it.total }, (_, i) => i + 1).filter((e) => !seen.includes(e)) : [];
-  if (miss.length && miss.length <= 10) msg += `\n還沒看：${epText(it, miss)}`;
+  if (miss.length && miss.length <= 10) msg += it.epNames?.length ? `\n還沒看：\n${miss.map((e) => "・" + epText(it, [e])).join("\n")}` : `\n還沒看：${epText(it, miss)}`;
   return [txt(msg, qr(
-    ...(miss.length ? [{ label: `看了 ${epText(it, [miss[0]])}`, text: `#看了 ${nm} ${miss[0] + epOff(it)}` }] : []),
+    ...(miss.length ? [{ label: epName(it, miss[0]) || `看了 ${epText(it, [miss[0]])}`, text: `#看了 ${nm} ${miss[0] + epOff(it)}` }] : []),
     { label: "查進度", text: `#查 ${nm}` }, { label: "👀 觀看中", text: "#觀看中" },
   ))];
 }
@@ -508,7 +513,22 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
     const whole = groups.flatMap((g) => g.entries).find((e) => norm(e.title) === norm(mm![2]));
     if (whole?.type === "variety") {
       const o = epOff(whole);
+      if (whole.epNames?.length) {
+        const n = Math.max(whole.total ?? 0, whole.epNames.length);
+        const all = Array.from({ length: n }, (_, i) => i + 1), seen = whole.seen ?? [];
+        const left = all.filter((e) => !seen.includes(e));
+        return [txt(`汪？「${whole.title}」看了哪幾集呢？\n${all.map((e) => `${seen.includes(e) ? "✅" : "⬜"} ${e + o}. ${epName(whole, e) || `第 ${e + o} 集`}`).join("\n")}\n\n點下面的按鈕，或傳：#看了 ${whole.title} ${(left[0] ?? 1) + o}`,
+          qr(...left.slice(0, 13).map((e) => ({ label: epName(whole, e) || `第 ${e + o} 集`, text: `#看了 ${whole.title} ${e + o}` })), ...(left.length ? [] : [{ label: "🐾 選單", text: "#" }])))];
+      }
       return `汪？「${whole.title}」看了哪幾集呢？${whole.total ? `這一年是${whole.epFrom ? " EP." : "第 "}${o + 1}～${o + whole.total}${whole.epFrom ? "" : " 集"}，` : ""}像這樣傳：\n#看了 ${whole.title} ${o + 1}`;
+    }
+    // 直接打單集名稱（例如 BTS in Toronto EP.1）
+    const want = bare(mm[2]);
+    for (const g of groups) {
+      for (const e of want ? g.entries : []) {
+        const i = e.type === "variety" ? (e.epNames ?? []).findIndex((_, x) => bare(epName(e, x + 1)) === want) : -1;
+        if (i >= 0) return markSeen(e, g, [i + 1], byUserId);
+      }
     }
     for (let k = 1; k < toks.length; k++) {
       const epToks = toks.slice(toks.length - k);
