@@ -16,6 +16,7 @@
 //   #紀念日 結婚 2020/5/20、#生日 媽媽 5/20、#倒數 考試 2027/3/1   #紀念日 列出倒數
 //   #旅行 花蓮 2027/3/6-3/8、#行程 3/7 13:00 賞鯨   #行程、#行程 明天、#行程 全部
 //   生活功能（買、待辦、紀念日、行程）也可以直接說「豆豆 買牛奶」「豆豆 明天行程」（資料表見 supabase/home.sql）
+//   #行程表 連結   連結 Google 試算表，每次看行程都讀最新的
 //   #通知開 / #通知關    App 有新增作品、開始看、看完時，要不要在這個群組通知（見 supabase/notify.sql）
 //
 // 需要的環境變數（Secrets）：
@@ -614,18 +615,115 @@ async function flushReminders() {
 }
 
 // 行程
-type Trip = { id: number; name: string; start_d: string; end_d: string };
-type Plan = { id: number; trip_id: number; d: string; t: string | null; note: string };
+type Trip = { id: number; name: string; start_d: string; end_d: string; sheet?: string | null };
+type Plan = { id: number; trip_id: number; d: string; t: string | null; note: string; src?: string };
 const TRIP_QR = (...x: { label: string; text: string }[]) => qr(...x, { label: "📋 全部行程", text: "#行程 全部" }, { label: "🐾 選單", text: "#" });
 const TRIP_HOW = "先建旅行：#旅行 花蓮 2027/3/6-3/8\n再加行程：#行程 3/7 13:00 賞鯨\n（沒有時間的可以不寫）\n刪掉：#刪行程 3/7 2（那天的第 2 項）、#刪旅行 花蓮";
-const loadTrips = () => must<Trip[]>(sb.from("trips").select("id,name,start_d,end_d").order("start_d"));
-const loadPlans = async (t: Trip) =>
-  (await must<Plan[]>(sb.from("trip_plans").select("id,trip_id,d,t,note").eq("trip_id", t.id).order("id")))
-    .sort((a, b) => a.d.localeCompare(b.d) || planKey(a).localeCompare(planKey(b)) || a.id - b.id);
+const loadTrips = () => must<Trip[]>(sb.from("trips").select("id,name,start_d,end_d,sheet").order("start_d"));
+async function loadPlans(t: Trip): Promise<Plan[]> {
+  if (t.sheet) await syncSheet(t);
+  const all = await must<Plan[]>(sb.from("trip_plans").select("id,trip_id,d,t,note,src").eq("trip_id", t.id).order("id"));
+  const chat = all.filter((p) => p.src !== "sheet").sort((a, b) => a.d.localeCompare(b.d) || planKey(a).localeCompare(planKey(b)) || a.id - b.id);
+  // 試算表的照表上的順序，群組裡加的再依時間插進去
+  const out = all.filter((p) => p.src === "sheet").sort((a, b) => a.d.localeCompare(b.d) || a.id - b.id);
+  for (const c of chat) {
+    const i = out.findIndex((p) => p.d > c.d || (p.d === c.d && p.src === "sheet" && (p.t ?? (/^🏨/u.test(p.note) ? "30" : "")) > planKey(c)));
+    out.splice(i < 0 ? out.length : i, 0, c);
+  }
+  return out;
+}
+
+// 行程表（Google 試算表，要開「知道連結的人都能看」）。欄位照標題列找：Date、時間、行程、需處理、備註
+const CAT_ICON: [RegExp, string][] = [[/交通/, "🚌"], [/餐|宵夜/, "🍴"], [/茶|咖啡/, "☕"], [/住宿/, "🏨"], [/購物/, "🛍️"], [/景點|活動/, "📍"]];
+function parseCSV(s: string): string[][] {
+  const rows: string[][] = [[]];
+  let cell = "", q = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) {
+      if (c === '"' && s[i + 1] === '"') { cell += '"'; i++; } else if (c === '"') q = false; else cell += c;
+    } else if (c === '"') q = true;
+    else if (c === "," || c === "\n") { rows[rows.length - 1].push(cell.trim()); cell = ""; if (c === "\n") rows.push([]); }
+    else if (c !== "\r") cell += c;
+  }
+  rows[rows.length - 1].push(cell.trim());
+  return rows;
+}
+function parseSheet(csv: string, t: Trip): { d: string; t: string | null; note: string }[] {
+  const rows = parseCSV(csv), h = rows.findIndex((r) => r.includes("行程"));
+  if (h < 0) return [];
+  const col = (re: RegExp) => rows[h].findIndex((x) => re.test(x));
+  const cd = Math.max(0, col(/^(date|日期)$/i)), ci = col(/^行程$/), ct = col(/^時間$/), cs = col(/^需處理$/), cn = col(/^備註$/);
+  const out: { d: string; t: string | null; note: string }[] = [], hotels = new Set<string>();
+  let d = "";
+  for (const r of rows.slice(h + 1)) {
+    if (r[cd]) { const p = parseDate(r[cd]); d = (p && resolveDate(p, [t])?.d) || ""; } // 「行前」之類的不算日期
+    const item = (r[ci] ?? "").replace(/\s+/g, " ");
+    if (!d || !item) continue;
+    const mid = ct >= 0 ? r.slice(ct, ci) : [];
+    const tm = mid.map((x) => x.match(/^([01]?\d|2[0-3])[:：]([0-5]\d)/)).find(Boolean);
+    const cat = mid.find((x) => CAT_ICON.some(([re]) => re.test(x))) ?? "";
+    if (/住宿/.test(cat)) hotels.add(item);
+    const icon = hotels.has(item) ? "🏨" : /交通/.test(cat) && /國際機場$/.test(item) ? "✈️" : CAT_ICON.find(([re]) => re.test(cat))?.[1] ?? "📍";
+    const todo = cs >= 0 && /需要|待|未/.test(r[cs] ?? "") ? `（⚠️ ${r[cs]}）` : "";
+    const memo = cn >= 0 && r[cn] ? `｜${r[cn]}` : "";
+    const note = cut(`${icon} ${item}${todo}${memo}`.replace(/\s+/g, " "), 200);
+    const time = tm ? `${tm[1].padStart(2, "0")}:${tm[2]}` : null;
+    // 早上、下午各寫一次的同一個地方，列一次就好
+    if (!time && out.some((x) => x.d === d && !x.t && x.note === note)) continue;
+    out.push({ d, t: time, note });
+  }
+  return out.slice(0, 300);
+}
+const sheetUrl = (x: string, csv = false) => {
+  const [id, gid] = x.split(":");
+  return `https://docs.google.com/spreadsheets/d/${id}/${csv ? `export?format=csv&gid=${gid}` : `edit?gid=${gid}#gid=${gid}`}`;
+};
+const SYNCED = new Map<number, number>();
+// 讀最新的行程表；讀不到就沿用上次的，回傳有沒有成功
+async function syncSheet(t: Trip, force = false): Promise<boolean> {
+  if (!t.sheet) return false;
+  if (!force && Date.now() - (SYNCED.get(t.id) ?? 0) < 15e3) return true;
+  try {
+    const res = await fetch(sheetUrl(t.sheet, true), { signal: AbortSignal.timeout(8000) });
+    if (!res.ok || !/csv/.test(res.headers.get("content-type") ?? "")) { await res.body?.cancel(); throw new Error("sheet " + res.status); }
+    const rows = parseSheet(await res.text(), t);
+    if (!rows.length) throw new Error("sheet empty");
+    const { error } = await sb.rpc("replace_sheet_plans", { p_trip: t.id, p_rows: rows });
+    if (error) throw new Error(error.message);
+    SYNCED.set(t.id, Date.now());
+    return true;
+  } catch (e) { console.error("syncSheet", e); return false; }
+}
+const STALE = "嗷嗚…現在讀不到行程表，先給你看上次的內容";
+const stale = (t: Trip) => !!t.sheet && Date.now() - (SYNCED.get(t.id) ?? 0) > 60e3;
+async function tripSheet(raw: string): Promise<Msg[]> {
+  const t = curTrip(await loadTrips());
+  if (!t) return [txt("汪？要先有一趟旅行，才能連行程表喔\n" + TRIP_HOW, TRIP_QR())];
+  if (/^(關|取消|解除)$/.test(raw)) {
+    await must(sb.from("trips").update({ sheet: null }).eq("id", t.id));
+    return [txt(`汪，「${t.name}」不再讀行程表了，目前的內容會留著`, TRIP_QR())];
+  }
+  const m = raw.match(/docs\.google\.com\/spreadsheets\/d\/([\w-]{20,})/);
+  if (m) {
+    const next = { ...t, sheet: `${m[1]}:${raw.match(/[?#&]gid=(\d+)/)?.[1] ?? "0"}` };
+    if (!(await syncSheet(next, true))) return [txt("嗷嗚…這份表我讀不到。要確認兩件事：\n1. 共用設定是「知道連結的任何人」都能檢視\n2. 連結是從那趟旅行的分頁複製的，表上有「行程」這一欄，日期也在旅行期間內", TRIP_QR())];
+    await must(sb.from("trips").update({ sheet: next.sheet }).eq("id", t.id));
+    return tripAll(next, "汪汪！連好了～以後改行程表就好，我每次都會讀最新的 🐾");
+  }
+  if (!t.sheet) return [txt(`汪！「${t.name}」還沒有連行程表，把 Google 試算表的連結貼給我就好：\n#行程表 連結`, TRIP_QR())];
+  return [{
+    type: "flex", altText: "打開行程表", quickReply: TRIP_QR(),
+    contents: { type: "bubble", size: "kilo", body: { type: "box", layout: "vertical", spacing: "sm", contents: [
+      { type: "text", text: `📄 ${t.name}行程表`, weight: "bold", size: "md", wrap: true },
+      { type: "text", text: "在表上改好，再問我行程就是最新的", size: "sm", color: "#888888", wrap: true },
+    ] }, footer: { type: "box", layout: "vertical", contents: [{ type: "button", style: "primary", color: "#C8874A", height: "sm", action: { type: "uri", label: "打開行程表", uri: sheetUrl(t.sheet) } }] } },
+  }];
+}
 // 有時間的照時間；「早上／下午／晚上」開頭的放在大概的位置；住宿放最後
 function planKey(p: Plan) {
   if (p.t) return p.t;
-  if (/^(住|🏨)/.test(p.note)) return "30";
+  if (/^(住|🏨)/u.test(p.note)) return "30";
   if (/^(早上|上午|早餐)/.test(p.note)) return "08:00";
   if (/^(中午|午餐)/.test(p.note)) return "12:00";
   if (/^下午/.test(p.note)) return "14:00";
@@ -654,6 +752,7 @@ const planLine = (p: Plan, i: number): Msg => ({
 function dayNo(t: Trip, d: string) { return Math.round((Date.parse(d) - Date.parse(t.start_d)) / 864e5) + 1; }
 async function tripDay(t: Trip, d: string, note = ""): Promise<Msg[]> {
   const ps = (await loadPlans(t)).filter((p) => p.d === d);
+  if (stale(t)) note = [note, STALE].filter(Boolean).join("\n");
   const nx = new Date(Date.parse(d) + 864e5).toISOString().slice(0, 10);
   const q = TRIP_QR(...(inTrip(t, nx) ? [{ label: `▶️ ${+nx.slice(5, 7)}/${+nx.slice(8)} 行程`, text: `#行程 ${nx.replaceAll("-", "/")}` }] : []));
   const c = card(`${md(d)} ${t.name}行程`, `🧳 ${t.name} 第 ${dayNo(t, d)} 天 ${md(d)}`,
@@ -662,6 +761,7 @@ async function tripDay(t: Trip, d: string, note = ""): Promise<Msg[]> {
 }
 async function tripAll(t: Trip, note = ""): Promise<Msg[]> {
   const ps = await loadPlans(t), left = daysTo(t.start_d);
+  if (stale(t)) note = [note, STALE].filter(Boolean).join("\n");
   const days = [...new Set(ps.map((p) => p.d))];
   const lines = [`🧳 ${t.name} ${md(t.start_d)}～${md(t.end_d)}`, left > 0 ? `還有 ${left} 天出發！` : daysTo(t.end_d) >= 0 ? `今天是第 ${dayNo(t, todayISO())} 天` : "已經結束的旅行"];
   for (const d of days) lines.push("", `【${md(d)}】`, ...ps.filter((p) => p.d === d).map((p, i) => `${i + 1}. ${p.t ? p.t + " " : ""}${p.note}`));
@@ -739,6 +839,7 @@ async function planDel(raw: string): Promise<Msg[]> {
   const ps = (await loadPlans(r.t)).filter((x) => x.d === r.d);
   const x = ps[n - 1];
   if (!x) return tripDay(r.t, r.d, "汪？要刪第幾項呢？在後面加上編號就好");
+  if (x.src === "sheet" && r.t.sheet) return [txt(`汪！「${x.note}」是行程表上的，要到表上刪喔`, qr({ label: "📄 行程表", text: "#行程表" }, { label: "📋 全部行程", text: "#行程 全部" }))];
   await must(sb.from("trip_plans").delete().eq("id", x.id));
   return tripDay(r.t, r.d, `汪，${md(r.d)}的「${x.note}」刪掉了`);
 }
@@ -765,6 +866,7 @@ async function home(body: string, ctx: Ctx, chat = false): Promise<Msg[] | null>
   }
   if ((m = body.match(/^(?:刪|刪除|刪掉)\s*行程\s*(.+)$/))) return planDel(m[1]);
   if ((m = body.match(/^(?:刪|刪除|刪掉)\s*(?:旅行|旅遊)\s*(.+)$/))) return tripDel(m[1]);
+  if ((m = body.match(/^行程表\s*(.*)$/s))) return tripSheet(m[1].trim());
   if ((m = body.match(/^行程\s*(.*)$/s))) return trip(m[1]);
   if ((m = body.match(/^(今天|今日|明天|明日|後天|(?:\d{4}\/)?\d{1,2}\/\d{1,2})\s*的?\s*行程$/))) return trip(m[1]);
   if ((m = body.match(/^(?:旅行|旅遊)\s*(.*)$/s))) return m[1] ? tripNew(m[1]) : trip("全部");
@@ -788,6 +890,7 @@ const HELP = () =>
     "#旅行 花蓮 2027/3/6-3/8　先建一趟旅行",
     "#行程 3/7 13:00 賞鯨　加行程",
     "#行程　#行程 明天　#行程 全部　看行程",
+    "#行程表 Google 試算表連結　連起來就讀表上的（#行程表 打開）",
     "",
     "【追劇和讀書】",
     "#查 作品名稱　問我看到哪了",
@@ -1060,6 +1163,8 @@ Deno.serve(async (req) => {
   }
   if (new URL(req.url).searchParams.has("remind")) {
     await flushReminders();
+    const t = curTrip(await loadTrips().catch(() => []));
+    if (t?.sheet) await syncSheet(t); // 順便存一份最新的行程表，之後讀不到時有得用
     return new Response("ok");
   }
   const body = await req.text();
