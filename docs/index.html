@@ -99,6 +99,8 @@ nav span{font-weight:500;opacity:.75;margin-inline-start:4px;font-size:13px}
 .sheet h2{margin:0 0 14px;font-size:22px}
 .f{display:grid;gap:12px}
 .f label{display:grid;gap:4px;font-size:14px;font-weight:500}
+.f label.check{display:flex;align-items:center;gap:10px}
+.f label.check input{width:22px;min-height:22px;flex:none;padding:0}
 .f [hidden]{display:none!important}
 .f input,.f select,.f textarea{min-height:46px;border-radius:10px;border:1px solid var(--line);background:var(--bg);padding:8px 12px;font-size:16px;width:100%}
 .f textarea{min-height:80px;resize:vertical}
@@ -160,6 +162,7 @@ nav span{font-weight:500;opacity:.75;margin-inline-start:4px;font-size:13px}
    <div class="row" id="epRow">
     <label id="fSeasonL">第幾季<input id="fSeason" type="number" min="1" inputmode="numeric"></label>
     <label><span id="fEpT">看到第幾集</span><input id="fEp" type="number" min="0" inputmode="numeric"></label>
+    <label id="fEpFromL" hidden>第一集是 EP 幾<input id="fEpFrom" type="number" min="1" inputmode="numeric" placeholder="1"></label>
     <label><span id="fTotalT">本季共幾集</span><input id="fTotal" type="number" min="1" inputmode="numeric" placeholder="選填"></label>
    </div>
    <div><div style="font-size:14px;font-weight:500">評分</div><div class="stars" id="fStars"></div></div>
@@ -283,6 +286,8 @@ const BOOK_PLATS=['紙本書','電子書','有聲書','圖書館','其他'];
 const isBook=it=>it&&it.type==='book';
 const PROG=['status','ep','rating','seen'];
 const isVar=it=>it&&it.type==='variety';
+// 官方集數編號：seen 存這一季的第幾集（1 起算），顯示時換成官方 EP
+const epOff=it=>(it&&it.epFrom||1)-1;
 const seenOf=it=>Array.isArray(it?.seen)?it.seen:[];
 // 各自記進度的作品：用目前登入者的進度當作這部作品的狀態
 function view(it){
@@ -681,8 +686,8 @@ function openEps(raw){
 }
 function drawEps(){
  const it=view(epItem),max=Math.max(it.total||0,...epSel,0)||12;
- $('epSub').textContent=`點一下標記看過，再點一次取消。已看 ${epSel.size}${it.total?' ／ '+it.total:''} 集`+(it.split?`（${names.get(me)||'我'}的紀錄）`:'');
- $('epGrid').innerHTML=Array.from({length:max},(_,i)=>i+1).map(n=>`<button type="button" data-ep="${n}" aria-pressed="${epSel.has(n)}">${n}</button>`).join('');
+ $('epSub').textContent=(it.epFrom?`官方編號 EP.${it.epFrom}～${epOff(it)+max}。`:'')+`點一下標記看過，再點一次取消。已看 ${epSel.size}${it.total?' ／ '+it.total:''} 集`+(it.split?`（${names.get(me)||'我'}的紀錄）`:'');
+ $('epGrid').innerHTML=Array.from({length:max},(_,i)=>i+1).map(n=>`<button type="button" data-ep="${n}" aria-pressed="${epSel.has(n)}">${n+epOff(it)}</button>`).join('');
 }
 function saveEps(){
  if(!epItem)return;
@@ -712,7 +717,7 @@ function drawPlats(v){const L=formType==='book'?BOOK_PLATS:PLATS;const known=L.i
 function drawType(){$('fType').innerHTML=TYPES.map(([k,l])=>`<button type="button" data-t="${k}" aria-pressed="${formType===k}">${l}</button>`).join('');
  const bk=formType==='book';
  $('epRow').hidden=formType==='movie';$('fSeasonL').hidden=bk;$('fAuthorL').hidden=!bk;$('fImdbL').hidden=bk;
- $('fPlatT').textContent=bk?'形式':'平台';const BL={watching:'閱讀中',plan:'想讀',done:'已讀完',dropped:'沒讀完',skip:'不打算讀'};[...$('fStatus').options].forEach(o=>o.text=bk?BL[o.value]:ESL[o.value]);$('fEpT').textContent=bk?'讀到第幾頁':'看到第幾集';$('fEpT').parentElement.hidden=formType==='variety';$('fTotalT').textContent=bk?'全書共幾頁':'本季共幾集';
+ $('fPlatT').textContent=bk?'形式':'平台';const BL={watching:'閱讀中',plan:'想讀',done:'已讀完',dropped:'沒讀完',skip:'不打算讀'};[...$('fStatus').options].forEach(o=>o.text=bk?BL[o.value]:ESL[o.value]);$('fEpT').textContent=bk?'讀到第幾頁':'看到第幾集';$('fEpT').parentElement.hidden=formType==='variety';$('fEpFromL').hidden=formType!=='variety';$('fTotalT').textContent=bk?'全書共幾頁':'本季共幾集';
  const cur=$('fPlat').value==='其他'?$('fPlatOther').value.trim():$('fPlat').value;
  if(!!$('fPlat').dataset.book!==bk){$('fPlat').dataset.book=bk?'1':'';drawPlats((bk?BOOK_PLATS:PLATS).includes(cur)?cur:'')}}
 function drawStars(){$('fStars').innerHTML=[1,2,3,4,5].map(n=>`<button type="button" data-s="${n}" class="${n<=formRating?'on':''}" aria-label="${n} 顆星">${n<=formRating?'★':'☆'}</button>`).join('')}
@@ -736,7 +741,7 @@ function openForm(it,sid){
  $('fAuthor').value=it?.author||'';
  const vw=view(it);$('fStatus').value=it?normSt(vw.status):(ESL[tab]?tab:'watching');
  $('fSplit').checked=!!it?.split;$('fSplitL').hidden=!me;
- $('fSeason').value=it?.season??'';$('fEp').value=vw?.ep??(it?'':0);$('fTotal').value=it?.total??'';
+ $('fSeason').value=it?.season??'';$('fEp').value=vw?.ep??(it?'':0);$('fTotal').value=it?.total??'';$('fEpFrom').value=it?.epFrom??'';
  $('fNote').value=it?.note||'';$('fYear').value=it?.year??'';$('fImdb').value=imdbNum(it?.imdb);
  formCover={cover:it?.cover||'',coverData:it?.coverData||'',coverOrig:it?.coverOrig||'',crop:it?.crop||null};
  pendingBlob=null;pendingOrig=null;pendingCrop=null;$('fCover').value='';closeCrop();
@@ -883,7 +888,7 @@ $('form').addEventListener('submit',async e=>{
   const it={...(old||{}),
    id:old?.id||newId('w'),sid,order,
    title,type:formType,platform,status:$('fStatus').value,
-   season:formType==='book'?null:num($('fSeason').value),ep:num($('fEp').value),total:num($('fTotal').value),
+   season:formType==='book'?null:num($('fSeason').value),ep:num($('fEp').value),total:num($('fTotal').value),epFrom:formType==='variety'?num($('fEpFrom').value):null,
    author:formType==='book'?$('fAuthor').value.trim():(old?.author||''),
    year:num($('fYear').value)||null,imdb:dec($('fImdb').value),note:$('fNote').value.trim(),rating:formRating,
    cover:cov.cover||'',coverData:cov.coverData||'',coverOrig:cov.coverOrig||'',crop:cov.crop||null,
@@ -891,11 +896,11 @@ $('form').addEventListener('submit',async e=>{
   };
   if(me&&$('fSplit').checked){
    const now=Date.now(),per={...(old?.per||{})};
-   if(!old?.split)for(const u of names.keys())if(u!==me)per[u]={status:old?.status||it.status,ep:old?.ep??it.ep??0,rating:old?.rating||0,updated:now};
-   per[me]={status:it.status,ep:it.ep||0,rating:it.rating||0,updated:now};
+   if(!old?.split)for(const u of names.keys())if(u!==me)per[u]={status:old?.status||it.status,ep:old?.ep??it.ep??0,rating:old?.rating||0,seen:old?.seen||[],updated:now};
+   per[me]={status:it.status,ep:it.ep||0,rating:it.rating||0,seen:(old?seenOf(view(old)):[]),updated:now};
    if(old){it.status=old.status;it.ep=old.ep;it.rating=old.rating}
    it.split=true;it.per=per;
-  }else if(old?.split){it.split=false;delete it.per}
+  }else if(old?.split){it.split=false;it.seen=seenOf(view(old));delete it.per}
   put(it);
   if(old&&openSid==='~'+old.id)openSid=sid;
   if(oldSid&&oldSid!==sid){const ox=G.get(oldSid);if(ox&&ox.entries.every(e=>e.id===it.id))dropS(series.get(oldSid))}
