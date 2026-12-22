@@ -11,6 +11,7 @@
 //   #看了 名稱 5 8 12 綜藝節目逐集打勾（官方 EP 編號，也可以寫 5-8）
 //   #說明 或 # 或 豆豆  叫出按鈕選單
 //   #怎麼用            列出文字版指令
+//   #通知開 / #通知關    App 有新增作品、開始看、看完時，要不要在這個群組通知（見 supabase/notify.sql）
 //
 // 需要的環境變數（Secrets）：
 //   LINE_CHANNEL_SECRET         Messaging API Channel 的 Channel secret
@@ -63,6 +64,59 @@ async function reply(replyToken: string, messages: Msg[]) {
     body: JSON.stringify({ replyToken, messages: messages.slice(0, 5) }),
   });
   if (!res.ok) console.error("reply failed", res.status, await res.text());
+}
+
+// 主動發訊息（會用到官方帳號每月的免費則數，額度用完 LINE 會拒絕，不會扣錢）
+async function push(to: string, messages: Msg[]) {
+  const headers = { "Content-Type": "application/json", Authorization: `Bearer ${TOKEN}`, "X-Line-Retry-Key": crypto.randomUUID() };
+  for (let i = 0; i < 2; i++) {
+    try {
+      const res = await fetch("https://api.line.me/v2/bot/message/push", {
+        method: "POST", headers, body: JSON.stringify({ to, messages: messages.slice(0, 5) }),
+      });
+      if (res.ok || res.status === 409) return;
+      console.error("push failed", res.status, await res.text());
+      if (res.status < 500) return;
+    } catch (e) { console.error("push failed", e); }
+  }
+}
+
+// ---------- 更新通知 ----------
+type Note = { kind: string; who: string; title: string; type: string; status: string; sid?: string; series?: string };
+function noteText(rows: Note[]): string {
+  const groups = new Map<string, Note[]>();
+  for (const r of rows) {
+    const k = [r.kind, r.who, r.sid ?? r.title].join("|");
+    groups.set(k, [...(groups.get(k) ?? []), r]);
+  }
+  const lines = [...groups.values()].map((g) => {
+    const r = g[0], bk = r.type === "book";
+    const name = g.length > 1 ? `「${r.series ?? r.title}」系列 ${g.length} 部` : `「${r.title}」`;
+    if (r.kind === "watching") return `👀 ${r.who}開始${bk ? "讀" : "看"}${name}`;
+    if (r.kind === "done") return `🎉 ${r.who}${bk ? "讀" : "看"}完了${name}`;
+    const st = g.every((x) => x.status === r.status) ? r.status : "";
+    const tail = st === "watching" ? (bk ? "，正在讀" : "，正在看") : st === "done" ? (bk ? "，已經讀完了" : "，已經看完了") : "";
+    return `➕ ${r.who}新增了${name}${tail}`;
+  });
+  const more = lines.length > 15 ? `\n…還有 ${lines.length - 15} 筆` : "";
+  return `汪汪！觀看紀錄有更新 🐾\n${lines.slice(0, 15).join("\n")}${more}`;
+}
+// 資料庫排程來叫的時候才發；還沒到時間的話 take_notifications 會回傳空的
+async function flushNotes() {
+  const { data, error } = await sb.rpc("take_notifications");
+  if (error) return console.error("take_notifications", error.message);
+  if (data?.target && data.rows?.length) await push(data.target, [txt(noteText(data.rows))]);
+}
+async function setNotify(on: boolean, groupId?: string): Promise<string> {
+  if (!on) {
+    const { error } = await sb.from("bot_settings").delete().eq("key", "notify_target");
+    if (error) throw new Error("db");
+    return "汪…好，App 有更新我就不出聲了。想打開再傳「#通知開」";
+  }
+  if (!groupId) return "汪？要在你們的群組裡傳「#通知開」才行喔，我會通知到那個群組";
+  const { error } = await sb.from("bot_settings").upsert({ key: "notify_target", value: groupId });
+  if (error) throw new Error("db");
+  return "汪汪！通知打開了～在 App 新增作品、開始看或看完，我會等你們停手 5 分鐘，再一起跟大家說 🐾\n不想收的話傳「#通知關」";
 }
 
 // ---------- 按鈕 ----------
@@ -368,6 +422,7 @@ const HELP = () =>
     "#讀到 書名 120（或 +20）　記錄讀到第幾頁",
     "#看了 節目名 5 8 12（或 5-8）　綜藝跳著看，照官方 EP 編號記",
     "#各自 作品名稱　兩個人各自記進度（#共用 改回一起記）",
+    "#通知開／#通知關　App 有更新時要不要通知",
     "#（或叫「豆豆」「阿豆」「小豆仔」）　叫出按鈕選單",
     LIFF_URL ? `\n想看完整清單就點這裡汪：${LIFF_URL}` : "",
   ].join("\n").trim();
@@ -605,6 +660,10 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
 
 Deno.serve(async (req) => {
   if (req.method !== "POST") return new Response("ok");
+  if (new URL(req.url).searchParams.has("flush")) {
+    await flushNotes();
+    return new Response("ok");
+  }
   const body = await req.text();
   if (!(await validSignature(body, req.headers.get("x-line-signature")))) {
     return new Response("bad signature", { status: 401 });
@@ -620,6 +679,12 @@ Deno.serve(async (req) => {
       const { data: member } = await sb.from("members")
         .select("user_id,approved").eq("line_user_id", lineId).maybeSingle();
       if (!member?.approved) continue; // 不是成員就不理
+      const nt = text.match(/^[#＃]\s*通知\s*(開|關)?/);
+      if (nt) {
+        await reply(ev.replyToken, [txt(nt[1] ? await setNotify(nt[1] === "開", ev.source?.groupId) : "汪？傳「#通知開」或「#通知關」",
+          qr({ label: "🔔 通知開", text: "#通知開" }, { label: "🔕 通知關", text: "#通知關" }, { label: "🐾 選單", text: "#" }))]);
+        continue;
+      }
       const out = await handle(/^[#＃]/.test(text) ? text : "#", member.user_id ?? null);
       if (out) await reply(ev.replyToken, typeof out === "string" ? [txt(out)] : out);
     } catch (_e) {
