@@ -8,7 +8,7 @@
 //   #新增 動畫 名稱   新增一部想看的作品（只有名稱，詳細資料請 Claude 補）
 //   #開始 名稱        把想看的作品改成觀看中
 //   #讀到 書名 120    書籍記錄讀到第幾頁（+20 表示往後 20 頁）
-//   #看了 名稱 5 8 12 綜藝節目逐集打勾（也可以寫 5-8）
+//   #看了 名稱 5 8 12 綜藝節目逐集打勾（官方 EP 編號，也可以寫 5-8）
 //   #說明 或 # 或 豆豆  叫出按鈕選單
 //   #怎麼用            列出文字版指令
 //
@@ -85,7 +85,8 @@ type Item = {
   season?: number | null; ep?: number | null; total?: number | null;
   year?: number | null; order?: number | null; created?: number; updated?: number;
   rating?: number;
-  seen?: number[]; // 綜藝：看過的集數（跳著看）
+  seen?: number[]; // 綜藝：看過的集數（跳著看），存這一季的第幾集
+  epFrom?: number | null; // 綜藝：這一季第一集的官方 EP 編號，顯示和輸入都用官方編號
   // 各自記進度：per[user_id] 放每個人自己的 status、ep、rating、seen
   split?: boolean; per?: Record<string, { status?: string; ep?: number | null; rating?: number; seen?: number[]; updated?: number }>;
   _raw?: Item;
@@ -292,16 +293,21 @@ function pageHint(it: Item, nm: string): Msg[] {
 }
 
 // 「5,8,12-14」→ [5,8,12,13,14]
-function parseEps(s: string, total: number): number[] {
+function parseEps(s: string): number[] {
   const out = new Set<number>();
-  for (const part of s.replace(/集/g, "").split(/[,，、]+/)) {
+  for (const part of s.replace(/集|EP\.?/gi, "").split(/[,，、]+/)) {
     const m = part.match(/^(\d+)(?:[\-~～](\d+))?$/);
     if (!m) continue;
     const a = +m[1], b = m[2] ? +m[2] : a;
-    for (let i = Math.min(a, b); i <= Math.max(a, b) && i - Math.min(a, b) < 500; i++) if (i >= 1 && (!total || i <= total)) out.add(i);
+    for (let i = Math.min(a, b); i <= Math.max(a, b) && i - Math.min(a, b) < 500; i++) if (i >= 1) out.add(i);
   }
   return [...out].sort((x, y) => x - y);
 }
+const epOff = (it: Item) => (it.epFrom || 1) - 1;
+const inRange = (it: Item, ep: number) => ep > epOff(it) && (!it.total || ep <= epOff(it) + it.total);
+// 第幾集 → 官方編號的寫法
+const epText = (it: Item, eps: number[]) =>
+  it.epFrom ? `EP.${eps.map((e) => e + epOff(it)).join("、")}` : `第 ${eps.join("、")} 集`;
 async function markSeen(it: Item, g: Group, eps: number[], byUserId: string | null): Promise<Msg[]> {
   const nm = it.title; // 綜藝一年一季，用作品名稱才不會記錯年份
   const before = new Set(it.seen ?? []);
@@ -314,14 +320,14 @@ async function markSeen(it: Item, g: Group, eps: number[], byUserId: string | nu
   if (added.length) await saveItem(it, patch, byUserId);
   const next = { ...it, ...patch };
   let msg = added.length
-    ? `汪汪！記好了～${whoPre(it, byUserId)}${it.title} 第 ${added.join("、")} 集打勾了：${progress(next)} 🐾`
-    : `汪！第 ${eps.join("、")} 集本來就看過了喔：${progress(it)}`;
+    ? `汪汪！記好了～${whoPre(it, byUserId)}${it.title} ${epText(it, added)} 打勾了：${progress(next)} 🐾`
+    : `汪！${epText(it, eps)} 本來就看過了喔：${progress(it)}`;
   if (patch.status === "done" && added.length) msg += "\n嗷嗚～這一年的全部看完了，好棒棒！";
   msg += otherText(it, byUserId);
   const miss = it.total ? Array.from({ length: it.total }, (_, i) => i + 1).filter((e) => !seen.includes(e)) : [];
-  if (miss.length && miss.length <= 10) msg += `\n還沒看：第 ${miss.join("、")} 集`;
+  if (miss.length && miss.length <= 10) msg += `\n還沒看：${epText(it, miss)}`;
   return [txt(msg, qr(
-    ...(miss.length ? [{ label: `看了第 ${miss[0]} 集`, text: `#看了 ${nm} ${miss[0]}` }] : []),
+    ...(miss.length ? [{ label: `看了 ${epText(it, [miss[0]])}`, text: `#看了 ${nm} ${miss[0] + epOff(it)}` }] : []),
     { label: "查進度", text: `#查 ${nm}` }, { label: "👀 觀看中", text: "#觀看中" },
   ))];
 }
@@ -360,7 +366,7 @@ const HELP = () =>
     "#新增 動畫／劇／綜藝／電影／書 名稱　加一部想看的",
     "#開始 作品名稱　開始看想看的那一部",
     "#讀到 書名 120（或 +20）　記錄讀到第幾頁",
-    "#看了 節目名 5 8 12（或 5-8）　綜藝跳著看，記看過哪幾集",
+    "#看了 節目名 5 8 12（或 5-8）　綜藝跳著看，照官方 EP 編號記",
     "#各自 作品名稱　兩個人各自記進度（#共用 改回一起記）",
     "#（或叫「豆豆」「阿豆」「小豆仔」）　叫出按鈕選單",
     LIFF_URL ? `\n想看完整清單就點這裡汪：${LIFF_URL}` : "",
@@ -412,7 +418,8 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
     if (it.type === "book") return pageHint(it, r.group.s.id.startsWith("~") ? it.title : r.group.s.title);
     if (it.type === "variety") {
       const seen = it.seen ?? [];
-      const nx = seen.length ? Math.max(...seen) + 1 : 1;
+      let nx = seen.length ? Math.max(...seen) + 1 : 1;
+      if (it.total && nx > it.total) nx = Array.from({ length: it.total }, (_, i) => i + 1).find((e) => !seen.includes(e)) ?? it.total;
       return markSeen(it, r.group, [nx], byUserId);
     }
     const ep = (it.ep || 0) + 1;
@@ -442,19 +449,43 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
   if ((mm = body.match(/^(看了|看過|打勾)\s*(.*)$/))) {
     const toks = mm[2].trim().split(/\s+/).filter(Boolean);
     const groups = await loadGroups(byUserId);
+    // 只打了作品名稱（例如「節目名 2026」），沒說是哪幾集
+    const whole = groups.flatMap((g) => g.entries).find((e) => norm(e.title) === norm(mm![2]));
+    if (whole?.type === "variety") {
+      const o = epOff(whole);
+      return `汪？「${whole.title}」看了哪幾集呢？${whole.total ? `這一年是${whole.epFrom ? " EP." : "第 "}${o + 1}～${o + whole.total}${whole.epFrom ? "" : " 集"}，` : ""}像這樣傳：\n#看了 ${whole.title} ${o + 1}`;
+    }
     for (let k = 1; k < toks.length; k++) {
       const epToks = toks.slice(toks.length - k);
-      if (!epToks.every((t) => /^[\d,，、\-~～]+集?$/.test(t))) break;
+      if (!epToks.every((t) => /^(EP\.?)?[\d,，、\-~～]+集?$/i.test(t))) break;
       const r = find(groups, toks.slice(0, toks.length - k).join(" "));
       if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
-      const it = r.item ?? r.group?.cur;
-      if (!r.group || !it) continue;
+      if (!r.group) continue;
+      const nums = parseEps(epToks.join(","));
+      if (!nums.length) break;
+      let it = r.item;
+      if (!it) {
+        // 只打節目名稱：用 EP 編號判斷是哪一年；每年都從 EP.1 開始的年份會重複，要問一下
+        const vs = r.group.entries.filter((e) => e.type === "variety");
+        const hit = vs.filter((e) => nums.every((n) => inRange(e, n)));
+        if (hit.length > 1) {
+          return [txt(`汪？好幾年都有這個集數，是哪一年的呢？`, qr(
+            ...hit.map((e) => ({ label: e.title.length > 20 ? String(e.year ?? e.title.slice(-20)) : e.title, text: `#看了 ${e.title} ${epToks.join(" ")}` })),
+          ))];
+        }
+        it = hit[0] ?? (vs.length > 1 ? undefined : r.group.cur ?? r.group.entries[0]);
+        if (!it) return `嗷嗚…「${r.group.s.title}」找不到同時有這些集數的年份耶，不同年份的要分開傳喔`;
+      }
       if (it.type !== "variety") return it.type === "book" ? pageHint(it, it.title) : `汪，「${it.title}」不是綜藝喔，用「#+1 ${it.title}」一集一集記就好 🐾`;
-      const eps = parseEps(epToks.join(","), it.total ?? 0);
-      if (!eps.length) break;
-      return markSeen(it, r.group, eps, byUserId);
+      const cur = it;
+      const ok = nums.filter((n) => inRange(cur, n));
+      const range = cur.total ? `${cur.epFrom ? "EP." : "第 "}${epOff(cur) + 1}～${epOff(cur) + cur.total}${cur.epFrom ? "" : " 集"}` : "";
+      if (!ok.length) return `汪？「${cur.title}」只有 ${range} 喔`;
+      const out = await markSeen(cur, r.group, ok.map((n) => n - epOff(cur)), byUserId);
+      if (ok.length < nums.length) out[0].text += `\n（「${cur.title}」只有 ${range}，其他的我先跳過了）`;
+      return out;
     }
-    return "汪？要像這樣傳：#看了 GOING SEVENTEEN 2026 5 8 12\n（連續的可以寫 5-8）";
+    return "汪？要像這樣傳：#看了 GOING SEVENTEEN 150 153\n（照官方的 EP 編號，連續的可以寫 150-153）";
   }
 
   if ((mm = body.match(/^(讀到|看到|頁)\s*(.+?)\s*([+＋]?\d+)\s*頁?$/))) {
