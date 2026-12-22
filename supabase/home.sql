@@ -1,4 +1,4 @@
--- 豆豆的生活功能：購物清單、紀念日倒數、行程小幫手。
+-- 豆豆的生活功能：購物清單、待辦事項、紀念日倒數、行程小幫手。
 -- 用法：Supabase 後台 → SQL Editor → 貼上整份 → Run。重複執行不會出錯。
 create table if not exists public.shopping (
   id      bigint generated always as identity primary key,
@@ -8,6 +8,8 @@ create table if not exists public.shopping (
   at      timestamptz not null default now(),
   done_at timestamptz
 );
+-- list：shop 購物清單、todo 待辦事項
+alter table public.shopping add column if not exists list text not null default 'shop' check (list in ('shop','todo'));
 -- kind：birthday 生日、day 紀念日（每年）、once 只有一次的倒數。has_year = false 表示沒記年份
 create table if not exists public.special_days (
   id       bigint generated always as identity primary key,
