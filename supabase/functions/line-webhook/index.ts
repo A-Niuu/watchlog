@@ -11,6 +11,10 @@
 //   #看了 名稱 5 8 12 綜藝節目逐集打勾（官方 EP 編號，也可以寫 5-8）
 //   #說明 或 # 或 豆豆  叫出按鈕選單
 //   #怎麼用            列出文字版指令
+//   #買 牛奶、衛生紙   加進購物清單；#購物清單 叫出清單，點「買到了」打勾
+//   #紀念日 結婚 2020/5/20、#生日 媽媽 5/20、#倒數 考試 2027/3/1   #紀念日 列出倒數
+//   #旅行 花蓮 2027/3/6-3/8、#行程 3/7 13:00 賞鯨   #行程、#行程 明天、#行程 全部
+//   生活功能（買、紀念日、行程）也可以直接說「豆豆 買牛奶」「豆豆 明天行程」（資料表見 supabase/home.sql）
 //   #通知開 / #通知關    App 有新增作品、開始看、看完時，要不要在這個群組通知（見 supabase/notify.sql）
 //
 // 需要的環境變數（Secrets）：
@@ -272,6 +276,9 @@ function menuCard(): Msg {
   const buttons = [
     { type: "button", style: "primary", color: "#C8874A", height: "sm", action: say("👀 現在在看什麼", "#觀看中") },
     { type: "button", style: "secondary", height: "sm", action: say("➕ 新增作品", "#新增") },
+    { type: "button", style: "secondary", height: "sm", action: say("🛒 購物清單", "#購物清單") },
+    { type: "button", style: "secondary", height: "sm", action: say("🎂 紀念日倒數", "#紀念日") },
+    { type: "button", style: "secondary", height: "sm", action: say("🧳 旅行行程", "#行程") },
     { type: "button", style: "secondary", height: "sm", action: say("📖 怎麼用", "#怎麼用") },
   ];
   if (LIFF_URL) buttons.splice(1, 0, { type: "button", style: "secondary", height: "sm", action: { type: "uri", label: "📺 打開 App", uri: LIFF_URL } } as never);
@@ -285,7 +292,7 @@ function menuCard(): Msg {
         type: "box", layout: "vertical", spacing: "sm",
         contents: [
           { type: "text", text: "汪！我是豆豆 🐾", weight: "bold", size: "lg" },
-          { type: "text", text: "會幫你們記追劇和讀書進度，要做什麼呢？", size: "sm", color: "#888888", wrap: true },
+          { type: "text", text: "追劇、買東西、紀念日、行程我都會記，要做什麼呢？", size: "sm", color: "#888888", wrap: true },
         ],
       },
       footer: { type: "box", layout: "vertical", spacing: "sm", contents: buttons },
@@ -410,14 +417,360 @@ async function addWork(title: string, type: string, byUserId: string | null) {
   if (w.error) throw new Error("db");
 }
 
+// ---------- 生活功能：購物清單、紀念日、行程 ----------
+type Ctx = { uid: string | null; groupId?: string };
+// deno-lint-ignore no-explicit-any
+async function must<T = any>(p: PromiseLike<{ data: T | null; error: { message: string } | null }>): Promise<T> {
+  const { data, error } = await p;
+  if (error) { console.error(error.message); throw new Error("db"); }
+  return data as T;
+}
+const pb = (lb: string, data: string) => ({ type: "postback", label: cut(lb, 20), data });
+const row = (left: Msg[], right?: Msg): Msg => ({
+  type: "box", layout: "horizontal", alignItems: "center", spacing: "md",
+  contents: [{ type: "box", layout: "vertical", flex: 1, contents: left }, ...(right ? [right] : [])],
+});
+const pill = (action: Msg, color = "#C8874A"): Msg => ({
+  type: "box", layout: "vertical", flex: 0, paddingAll: "6px", paddingStart: "10px", paddingEnd: "10px", cornerRadius: "14px",
+  backgroundColor: color, action, contents: [{ type: "text", text: action.label, size: "xs", color: "#FFFFFF", align: "center" }],
+});
+const card = (alt: string, title: string, contents: Msg[], quickReply: Msg, footer?: Msg[]): Msg => ({
+  type: "flex", altText: cut(alt, 390), quickReply,
+  contents: {
+    type: "bubble",
+    body: { type: "box", layout: "vertical", spacing: "md", contents: [{ type: "text", text: title, weight: "bold", size: "lg", wrap: true }, { type: "separator" }, ...contents] },
+    ...(footer?.length ? { footer: { type: "box", layout: "vertical", spacing: "sm", contents: footer } } : {}),
+  },
+});
+
+// 購物清單
+type Shop = { id: number; name: string; done: boolean };
+const SHOP_QR = () => qr({ label: "🛒 購物清單", text: "#購物清單" }, { label: "🐾 選單", text: "#" });
+// 有頓號、逗號、換行就照它分；都沒有才用空格分，「牛奶 2瓶」的數量跟著前面那一項
+function splitItems(s: string): string[] {
+  const t = s.trim();
+  let parts: string[];
+  if (/[、,，;；\n]/.test(t)) parts = t.split(/[、,，;；\n]+/);
+  else {
+    parts = [];
+    for (const w of t.split(/[\s　]+/)) {
+      const prev = parts[parts.length - 1];
+      const qty = /^([x×*]?\s*\d+|[一二兩三四五六七八九十半]+[個瓶包盒罐條顆袋斤把片串組箱打支份])/.test(w);
+      if (prev && (qty || (/^[\x21-\x7e]+$/.test(w) && /^[\x20-\x7e]+$/.test(prev)))) parts[parts.length - 1] = `${prev} ${w}`;
+      else parts.push(w);
+    }
+  }
+  return [...new Set(parts.map((x) => x.trim().slice(0, 60)).filter(Boolean))].slice(0, 30);
+}
+const openShop = () => must<Shop[]>(sb.from("shopping").select("id,name,done").eq("done", false).order("id"));
+async function shopCard(note = ""): Promise<Msg[]> {
+  const list = await openShop();
+  if (!list.length) return [txt(`${note ? note + "\n" : ""}汪！購物清單是空的 🐾\n要買什麼就跟我說，例如「豆豆 買牛奶、衛生紙」`, SHOP_QR())];
+  const max = 30;
+  const rows = list.slice(0, max).map((x) => row([{ type: "text", text: x.name, wrap: true, size: "md" }], pill(pb("買到了", `shop:done:${x.id}`))));
+  if (list.length > max) rows.push({ type: "text", text: `…後面還有 ${list.length - max} 樣，買掉前面的就會出現`, size: "xs", color: "#888888", wrap: true });
+  const c = card(`購物清單還有 ${list.length} 樣：${list.map((x) => x.name).join("、")}`, `🛒 還要買 ${list.length} 樣`, rows, SHOP_QR(),
+    list.length > 1 ? [{ type: "button", style: "secondary", height: "sm", action: pb("全部買到了", `shop:all:${Math.max(...list.map((x) => x.id))}`) }] : []);
+  return note ? [txt(note, SHOP_QR()), c] : [c];
+}
+async function shopAdd(raw: string, ctx: Ctx): Promise<Msg[]> {
+  const names = splitItems(raw);
+  if (!names.length) return shopCard();
+  const has = new Set((await openShop()).map((x) => norm(x.name)));
+  const add = names.filter((n) => !has.has(norm(n)));
+  if (add.length) await must(sb.from("shopping").insert(add.map((name) => ({ name, by_user: ctx.uid }))));
+  const dup = names.filter((n) => !add.includes(n));
+  return shopCard(`${add.length ? `汪汪！記下來了～要買${add.map((n) => `「${n}」`).join("")} 🐾` : "汪！"}${dup.length ? `${add.length ? "\n" : ""}${dup.map((n) => `「${n}」`).join("")}本來就在清單上了` : ""}`);
+}
+async function shopByName(raw: string, del: boolean): Promise<Msg[]> {
+  const list = await openShop(), hit: Shop[] = [], miss: string[] = [];
+  for (const n of splitItems(raw)) {
+    const k = norm(n), ex = list.filter((x) => norm(x.name) === k), part = list.filter((x) => norm(x.name).includes(k));
+    const f = ex.length ? ex : part;
+    if (f.length === 1) hit.push(f[0]);
+    else if (f.length > 1) return [txt(`汪？「${n}」有好幾樣：${f.map((x) => x.name).join("、")}\n名字打完整一點好嗎`, SHOP_QR())];
+    else miss.push(n);
+  }
+  const ids = [...new Set(hit.map((x) => x.id))];
+  if (ids.length) {
+    await must(del ? sb.from("shopping").delete().in("id", ids) : sb.from("shopping").update({ done: true, done_at: new Date().toISOString() }).in("id", ids));
+  }
+  const names = [...new Set(hit.map((x) => `「${x.name}」`))].join("");
+  return shopCard([ids.length ? `汪汪！${names}${del ? "從清單拿掉了" : "買到了"} 🐾` : "", miss.length ? `清單上沒有${miss.map((n) => `「${n}」`).join("")}耶` : ""].filter(Boolean).join("\n"));
+}
+async function shopPostback(op: string, id: number): Promise<Msg[]> {
+  const undo = (ids: number[]) => ({ items: [{ type: "action", action: pb("↩️ 按錯了，放回去", `shop:undo:${ids.join(",")}`.slice(0, 300)) }, ...SHOP_QR().items] });
+  const q = sb.from("shopping").update({ done: true, done_at: new Date().toISOString() }).eq("done", false);
+  // 「全部」只算按鈕出現當時的東西，之後才加的不會被一起打勾
+  const got = await must<Shop[]>((op === "all" ? q.lte("id", id) : q.eq("id", id)).select("id,name,done"));
+  const out = await shopCard(got.length ? `汪汪！${cut(got.map((x) => `「${x.name}」`).join(""), 300)}買到了 🐾` : "汪！這個已經買過了喔");
+  if (got.length && got.length <= 30) out[out.length - 1].quickReply = undo(got.map((x) => x.id));
+  return out;
+}
+
+// 日期：2020/5/20、2020-5-20、2020年5月20日、5/20。找不到回傳 null
+type YMD = { y: number | null; m: number; d: number };
+const DATE_RE = /(?:(\d{4})\s*[\/\-.年]\s*)?(\d{1,2})\s*[\/\-.月]\s*(\d{1,2})\s*[日號]?/;
+const validYMD = (y: number, m: number, d: number) => {
+  const t = new Date(Date.UTC(y, m - 1, d));
+  return t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
+};
+function parseDate(s: string): (YMD & { rest: string }) | null {
+  const m = s.match(DATE_RE);
+  if (!m) return null;
+  const y = m[1] ? +m[1] : null;
+  if (!validYMD(y ?? 2000, +m[2], +m[3])) return null;
+  return { y, m: +m[2], d: +m[3], rest: (s.slice(0, m.index) + " " + s.slice(m.index! + m[0].length)).replace(/\s+/g, " ").trim() };
+}
+const iso = (y: number, m: number, d: number) => `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+const todayISO = (add = 0) => new Date(Date.now() + 8 * 3600e3 + add * 864e5).toISOString().slice(0, 10);
+const md = (s: string) => `${+s.slice(5, 7)}/${+s.slice(8, 10)}（${"日一二三四五六"[new Date(s + "T00:00:00Z").getUTCDay()]}）`;
+const daysTo = (s: string) => Math.round((Date.parse(s) - Date.parse(todayISO())) / 864e5);
+
+// 紀念日
+type Day = { id: number; name: string; kind: string; d: string; next: string; days_left: number; years: number | null };
+const DAY_ICON: Record<string, string> = { birthday: "🎂", day: "💝", once: "⏳" };
+const DAY_QR = () => qr({ label: "🎂 紀念日", text: "#紀念日" }, { label: "🐾 選單", text: "#" });
+const dayTail = (x: Day) => (x.years ? (x.kind === "birthday" ? `，滿 ${x.years} 歲` : `，滿 ${x.years} 年`) : "");
+const leftText = (n: number) => (n === 0 ? "就是今天！" : n === 1 ? "明天" : `還有 ${n} 天`);
+async function dayList(note = ""): Promise<Msg[]> {
+  const list = await must<Day[]>(sb.rpc("list_special_days"));
+  const how = "像這樣跟我說就會記：\n#生日 媽媽 5/20\n#紀念日 結婚紀念日 2020/5/20\n#倒數 考試 2027/3/1（只有一次的）\n要刪掉的話：#刪紀念日 名稱";
+  if (!list.length) return [txt(`${note ? note + "\n" : ""}汪！還沒有記任何日子\n${how}`, DAY_QR())];
+  const rows = list.slice(0, 25).map((x) => row([
+    { type: "text", text: `${DAY_ICON[x.kind]} ${x.name}`, wrap: true, size: "md" },
+    { type: "text", text: `${x.next.slice(0, 4)}/${md(x.next)}${dayTail(x)}`, size: "xs", color: "#888888", wrap: true },
+  ], { type: "text", text: leftText(x.days_left), size: "sm", weight: "bold", color: x.days_left <= 7 ? "#D9480F" : "#C8874A", flex: 0, align: "end" }));
+  const c = card(`最近的日子：${list[0].name}${leftText(list[0].days_left)}`, "🎂 紀念日倒數", rows, DAY_QR(),
+    [{ type: "button", style: "secondary", height: "sm", action: say("怎麼新增、刪除", "#紀念日 怎麼用") }]);
+  return note ? [txt(note, DAY_QR()), c] : [c];
+}
+async function dayAdd(raw: string, word: string, ctx: Ctx): Promise<Msg[]> {
+  const p = parseDate(raw);
+  let name = (p?.rest ?? "").replace(/^(是|在|的)\s*|\s*(是|在)$/g, "").trim().slice(0, 40);
+  const kind = word === "生日" || /生日$/.test(name) ? "birthday" : word === "倒數" ? "once" : "day";
+  if (!p || !name) return [txt("汪？要有名稱和日期喔，像這樣：\n#生日 媽媽 5/20\n#紀念日 結婚紀念日 2020/5/20\n#倒數 考試 2027/3/1", DAY_QR())];
+  if (kind === "birthday" && !/生日$/.test(name)) name += name.endsWith("的") ? "生日" : "的生日";
+  let y = p.y ?? 2000;
+  if (kind === "once") {
+    y = p.y ?? +todayISO().slice(0, 4);
+    if (!p.y && iso(y, p.m, p.d) < todayISO()) y++;
+    if (!validYMD(y, p.m, p.d)) return [txt(`汪？${y} 年沒有 ${p.m}/${p.d} 耶`, DAY_QR())];
+    if (iso(y, p.m, p.d) < todayISO()) return [txt("汪？這一天已經過了耶，每年都要記的話用「#紀念日」", DAY_QR())];
+  }
+  const all = await must<{ id: number; name: string }[]>(sb.from("special_days").select("id,name"));
+  const old = all.find((x) => norm(x.name) === norm(name));
+  const data = { name, d: iso(y, p.m, p.d), has_year: kind === "once" || p.y !== null, kind };
+  await must(old ? sb.from("special_days").update(data).eq("id", old.id) : sb.from("special_days").insert(data));
+  // 第一次在群組記的時候，就用這個群組當提醒的地方
+  const cur = await must<{ key: string; value: string }[]>(sb.from("bot_settings").select("key,value"));
+  const has = (k: string) => cur.some((x) => x.key === k);
+  let tail = "7 天前和前一天早上 9 點，我會在群組提醒";
+  if (has("remind_off")) tail = "提醒目前是關的，要打開傳「#提醒開」";
+  else if (!has("remind_target")) {
+    if (ctx.groupId) await must(sb.from("bot_settings").upsert({ key: "remind_target", value: ctx.groupId }));
+    else tail = "想要提前提醒的話，在你們的群組傳一次「#提醒開」就可以了";
+  }
+  return dayList(`汪汪！${old ? "改好了" : "記住了"}～${DAY_ICON[kind]}「${name}」${p.y || kind === "once" ? y + "/" : ""}${p.m}/${p.d} 🐾\n${tail}`);
+}
+async function dayDel(raw: string): Promise<Msg[]> {
+  const all = await must<{ id: number; name: string }[]>(sb.from("special_days").select("id,name"));
+  const k = norm(raw), ex = all.filter((x) => norm(x.name) === k), hit = ex.length ? ex : k ? all.filter((x) => norm(x.name).includes(k)) : [];
+  if (!hit.length) return [txt(`嗷嗚…找不到「${raw}」這個日子耶`, DAY_QR())];
+  if (hit.length > 1) return [txt("汪？要刪哪一個呢？", qr(...hit.map((x) => ({ label: x.name, text: `#刪紀念日 ${x.name}` }))))];
+  await must(sb.from("special_days").delete().eq("id", hit[0].id));
+  return dayList(`汪，「${hit[0].name}」刪掉了`);
+}
+async function setRemind(on: boolean, ctx: Ctx): Promise<Msg[]> {
+  if (!on) {
+    await must(sb.from("bot_settings").upsert({ key: "remind_off", value: "1" }));
+    await must(sb.from("bot_settings").delete().eq("key", "remind_target"));
+    return [txt("汪…好，紀念日我就不主動提醒了。想打開再傳「#提醒開」", DAY_QR())];
+  }
+  if (!ctx.groupId) return [txt("汪？要在你們的群組裡傳「#提醒開」才行喔", DAY_QR())];
+  await must(sb.from("bot_settings").upsert({ key: "remind_target", value: ctx.groupId }));
+  await must(sb.from("bot_settings").delete().eq("key", "remind_off"));
+  return [txt("汪汪！紀念日的 7 天前和前一天早上 9 點，我會在這個群組提醒 🐾", DAY_QR())];
+}
+async function flushReminders() {
+  const { data, error } = await sb.rpc("take_reminders");
+  if (error) return console.error("take_reminders", error.message);
+  if (!data?.target || !data.rows?.length) return;
+  const lines = (data.rows as Day[]).map((x) => `${DAY_ICON[x.kind]} ${x.days_left === 1 ? "明天" : `${x.days_left} 天後`}（${md(x.next).replace("（", " 週").replace("）", "")}）是「${x.name}」${dayTail(x)}`);
+  await push(data.target, [txt(`汪汪！提醒你們 🐾\n${lines.join("\n")}`, DAY_QR())]);
+}
+
+// 行程
+type Trip = { id: number; name: string; start_d: string; end_d: string };
+type Plan = { id: number; trip_id: number; d: string; t: string | null; note: string };
+const TRIP_QR = (...x: { label: string; text: string }[]) => qr(...x, { label: "📋 全部行程", text: "#行程 全部" }, { label: "🐾 選單", text: "#" });
+const TRIP_HOW = "先建旅行：#旅行 花蓮 2027/3/6-3/8\n再加行程：#行程 3/7 13:00 賞鯨\n（沒有時間的可以不寫）\n刪掉：#刪行程 3/7 2（那天的第 2 項）、#刪旅行 花蓮";
+const loadTrips = () => must<Trip[]>(sb.from("trips").select("id,name,start_d,end_d").order("start_d"));
+const loadPlans = async (t: Trip) =>
+  (await must<Plan[]>(sb.from("trip_plans").select("id,trip_id,d,t,note").eq("trip_id", t.id).order("id")))
+    .sort((a, b) => a.d.localeCompare(b.d) || planKey(a).localeCompare(planKey(b)) || a.id - b.id);
+// 有時間的照時間；「早上／下午／晚上」開頭的放在大概的位置；住宿放最後
+function planKey(p: Plan) {
+  if (p.t) return p.t;
+  if (/^(住|🏨)/.test(p.note)) return "30";
+  if (/^(早上|上午|早餐)/.test(p.note)) return "08:00";
+  if (/^(中午|午餐)/.test(p.note)) return "12:00";
+  if (/^下午/.test(p.note)) return "14:00";
+  if (/^(晚上|晚餐|傍晚)/.test(p.note)) return "18:00";
+  return "00";
+}
+const curTrip = (ts: Trip[]) => ts.find((t) => t.end_d >= todayISO());
+const inTrip = (t: Trip, d: string) => d >= t.start_d && d <= t.end_d;
+// 沒寫年份的日期：挑旅行期間裡的那一年，跨年的旅行也對得到
+function resolveDate(p: YMD, ts: Trip[]): { d: string; t: Trip } | null {
+  const order = [...ts.filter((t) => t.end_d >= todayISO()), ...ts.filter((t) => t.end_d < todayISO()).reverse()];
+  for (const t of order) {
+    const ys = p.y ? [p.y] : [...new Set([+t.start_d.slice(0, 4), +t.end_d.slice(0, 4)])];
+    for (const y of ys) if (validYMD(y, p.m, p.d) && inTrip(t, iso(y, p.m, p.d))) return { d: iso(y, p.m, p.d), t };
+  }
+  return null;
+}
+const planLine = (p: Plan, i: number): Msg => ({
+  type: "box", layout: "horizontal", spacing: "sm",
+  contents: [
+    { type: "text", text: `${i + 1}.`, size: "sm", color: "#AAAAAA", flex: 0 },
+    ...(p.t ? [{ type: "text", text: p.t, size: "sm", weight: "bold", color: "#C8874A", flex: 0 }] : []),
+    { type: "text", text: p.note, size: "sm", wrap: true, flex: 1 },
+  ],
+});
+function dayNo(t: Trip, d: string) { return Math.round((Date.parse(d) - Date.parse(t.start_d)) / 864e5) + 1; }
+async function tripDay(t: Trip, d: string, note = ""): Promise<Msg[]> {
+  const ps = (await loadPlans(t)).filter((p) => p.d === d);
+  const nx = new Date(Date.parse(d) + 864e5).toISOString().slice(0, 10);
+  const q = TRIP_QR(...(inTrip(t, nx) ? [{ label: `▶️ ${+nx.slice(5, 7)}/${+nx.slice(8)} 行程`, text: `#行程 ${nx.replaceAll("-", "/")}` }] : []));
+  const c = card(`${md(d)} ${t.name}行程`, `🧳 ${t.name} 第 ${dayNo(t, d)} 天 ${md(d)}`,
+    ps.length ? ps.slice(0, 30).map(planLine) : [{ type: "text", text: `這天還沒排行程，加的方式：\n#行程 ${+d.slice(5, 7)}/${+d.slice(8)} 10:00 要做的事`, size: "sm", color: "#888888", wrap: true }], q);
+  return note ? [txt(note, q), c] : [c];
+}
+async function tripAll(t: Trip, note = ""): Promise<Msg[]> {
+  const ps = await loadPlans(t), left = daysTo(t.start_d);
+  const days = [...new Set(ps.map((p) => p.d))];
+  const lines = [`🧳 ${t.name} ${md(t.start_d)}～${md(t.end_d)}`, left > 0 ? `還有 ${left} 天出發！` : daysTo(t.end_d) >= 0 ? `今天是第 ${dayNo(t, todayISO())} 天` : "已經結束的旅行"];
+  for (const d of days) lines.push("", `【${md(d)}】`, ...ps.filter((p) => p.d === d).map((p, i) => `${i + 1}. ${p.t ? p.t + " " : ""}${p.note}`));
+  if (!days.length) lines.push("", "還沒有排行程，加的方式：", `#行程 ${+t.start_d.slice(5, 7)}/${+t.start_d.slice(8)} 10:00 要做的事`);
+  const q = TRIP_QR(...days.slice(0, 11).map((d) => ({ label: `${+d.slice(5, 7)}/${+d.slice(8)}`, text: `#行程 ${d.replaceAll("-", "/")}` })));
+  return [txt((note ? note + "\n\n" : "") + lines.join("\n"), q)];
+}
+async function trip(raw: string): Promise<Msg[]> {
+  const arg = raw.trim(), ts = await loadTrips(), cur = curTrip(ts);
+  if (/^(怎麼用|用法|新增)$/.test(arg)) return [txt("汪！行程是這樣記的：\n" + TRIP_HOW, TRIP_QR())];
+  if (!ts.length) return [txt("汪！還沒有記任何旅行\n" + TRIP_HOW, qr({ label: "🐾 選單", text: "#" }))];
+  if (!arg || /^(全部|列表|清單)$/.test(arg)) {
+    if (!cur) return [txt("汪！目前沒有接下來的旅行\n" + TRIP_HOW, qr({ label: "🐾 選單", text: "#" }))];
+    if (!arg && inTrip(cur, todayISO())) return tripDay(cur, todayISO());
+    const out = await tripAll(cur), later = ts.filter((t) => t.end_d >= todayISO() && t.id !== cur.id);
+    if (later.length) {
+      out[0].text += `\n\n之後還有：\n${later.map((t) => `・${t.name} ${md(t.start_d)}～${md(t.end_d)}`).join("\n")}`;
+      out[0].quickReply.items = [...later.slice(0, 3).map((t) => ({ type: "action", action: say(`🧳 ${t.name}`, `#行程 ${t.name}`) })), ...out[0].quickReply.items].slice(0, 13);
+    }
+    return out;
+  }
+  const rel = arg.match(/^(今天|今日|明天|明日|後天)$/);
+  if (rel) {
+    const d = todayISO(/^今/.test(rel[1]) ? 0 : /^明/.test(rel[1]) ? 1 : 2);
+    const t = ts.find((x) => inTrip(x, d));
+    if (t) return tripDay(t, d);
+    return cur ? tripAll(cur, `汪！${rel[1]}沒有在旅行喔，下一趟是這個：`) : [txt(`汪！${rel[1]}沒有行程喔`, TRIP_QR())];
+  }
+  const p = parseDate(arg);
+  if (p) {
+    const r = resolveDate(p, ts);
+    if (!r) return [txt(`汪？${p.m}/${p.d} 不在已經記的旅行裡耶：\n${ts.filter((t) => t.end_d >= todayISO()).map((t) => `・${t.name} ${md(t.start_d)}～${md(t.end_d)}`).join("\n") || "（目前沒有）"}\n\n${TRIP_HOW}`, TRIP_QR())];
+    if (!p.rest) return tripDay(r.t, r.d);
+    const tm = p.rest.match(/^([01]?\d|2[0-3])[:：]([0-5]\d)\s*/);
+    const note = (tm ? p.rest.slice(tm[0].length) : p.rest).trim().slice(0, 200);
+    if (!note) return [txt("汪？這個時間要做什麼呢？像這樣：\n#行程 3/7 13:00 賞鯨", TRIP_QR())];
+    await must(sb.from("trip_plans").insert({ trip_id: r.t.id, d: r.d, t: tm ? `${tm[1].padStart(2, "0")}:${tm[2]}` : null, note }));
+    return tripDay(r.t, r.d, `汪汪！${md(r.d)}加上「${note}」了 🐾`);
+  }
+  const hit = ts.filter((t) => norm(t.name).includes(norm(arg)));
+  if (hit.length) return tripAll(hit[hit.length - 1]);
+  return [txt("汪？這個行程我看不懂耶\n" + TRIP_HOW, TRIP_QR())];
+}
+async function tripNew(raw: string): Promise<Msg[]> {
+  const bad = [txt("汪？要有名稱和日期喔，像這樣：\n#旅行 花蓮 2027/3/6-3/8", TRIP_QR())];
+  const a = parseDate(raw.replace(/[~～–—至到]/g, "-").replace(/\s*-\s*(?=\d)/g, "-").replace(/(\d{4})-(\d{1,2})-(\d{1,2})/g, "$1/$2/$3").replace(/(\d{1,2}[\/月]\d{1,2}[日號]?)-(?=\d)/g, "$1 → "));
+  if (!a) return bad;
+  const b = parseDate(a.rest.includes("→") ? a.rest.slice(a.rest.indexOf("→")) : "");
+  const name = (a.rest.split("→")[0] + " " + (b ? b.rest.replace("→", "") : "")).replace(/\s+/g, " ").trim().slice(0, 40);
+  if (!name) return bad;
+  let y = a.y ?? +todayISO().slice(0, 4);
+  if (!a.y && iso(y, a.m, a.d) < todayISO()) y++;
+  const s = iso(y, a.m, a.d);
+  let e = s;
+  if (b) { e = iso(b.y ?? y, b.m, b.d); if (!b.y && e < s) e = iso(y + 1, b.m, b.d); }
+  if (e < s || Date.parse(e) - Date.parse(s) > 120 * 864e5) return bad;
+  const old = (await loadTrips()).find((t) => norm(t.name) === norm(name) && t.end_d >= todayISO());
+  const data = { name, start_d: s, end_d: e };
+  await must(old ? sb.from("trips").update(data).eq("id", old.id) : sb.from("trips").insert(data));
+  const t = (await loadTrips()).find((x) => norm(x.name) === norm(name) && x.start_d === s)!;
+  return tripAll(t, `汪汪！${old ? "日期改好了" : "記住了"}～出去玩記得帶伴手禮 🐾`);
+}
+async function tripDel(raw: string): Promise<Msg[]> {
+  const sure = /\s確定$/.test(raw), name = raw.replace(/\s確定$/, "").trim();
+  const t = (await loadTrips()).find((x) => norm(x.name) === norm(name));
+  if (!t) return [txt(`嗷嗚…找不到「${name}」這趟旅行耶，名稱要打完整喔`, TRIP_QR())];
+  if (!sure) return [txt(`汪？「${t.name}」${md(t.start_d)}～${md(t.end_d)} 和裡面的行程都會刪掉，救不回來喔，確定嗎？`, qr({ label: "確定刪掉", text: `#刪旅行 ${t.name} 確定` }, { label: "先不要", text: "#行程" }))];
+  await must(sb.from("trips").delete().eq("id", t.id));
+  return [txt(`汪，「${t.name}」刪掉了`, TRIP_QR())];
+}
+async function planDel(raw: string): Promise<Msg[]> {
+  const p = parseDate(raw), n = p ? parseInt(p.rest, 10) : NaN;
+  const r = p && resolveDate(p, await loadTrips());
+  if (!r) return [txt("汪？要這樣傳：#刪行程 3/7 2（那天的第 2 項）", TRIP_QR())];
+  const ps = (await loadPlans(r.t)).filter((x) => x.d === r.d);
+  const x = ps[n - 1];
+  if (!x) return tripDay(r.t, r.d, "汪？要刪第幾項呢？在後面加上編號就好");
+  await must(sb.from("trip_plans").delete().eq("id", x.id));
+  return tripDay(r.t, r.d, `汪，${md(r.d)}的「${x.note}」刪掉了`);
+}
+
+// 生活功能的指令；不是的話回傳 null，交給後面的觀看紀錄指令
+// chat：不打 # 的聊天說法，沒寫日期的（例如「生日快樂」）就不當成指令
+async function home(body: string, ctx: Ctx, chat = false): Promise<Msg[] | null> {
+  let m: RegExpMatchArray | null;
+  if (/^(購物清單|採買清單|買什麼|要買什麼|買(完|到|好)了?|買了)$/.test(body)) return shopCard();
+  if ((m = body.match(/^(買到了?|買了|買好了|買完了?)[\s:：]*(.+)$/s))) return shopByName(m[2], false);
+  if ((m = body.match(/^(不買了?|不用買了?)[\s:：]*(.+)$/s))) return shopByName(m[2], true);
+  if ((m = body.match(/^(?:要買|幫我買|買)[\s:：]*(.*)$/s))) return shopAdd(m[1], ctx);
+  if ((m = body.match(/^提醒\s*(開|關)$/))) return setRemind(m[1] === "開", ctx);
+  if ((m = body.match(/^(?:刪|刪除|刪掉)\s*(?:紀念日|生日|倒數)\s*(.+)$/))) return dayDel(m[1]);
+  if ((m = body.match(/^(紀念日|生日|倒數)\s*(.*)$/s))) {
+    if (/^(怎麼用|用法|新增)$/.test(m[2])) return [txt("汪！日子是這樣記的：\n#生日 媽媽 5/20（有寫年份會算幾歲）\n#紀念日 結婚紀念日 2020/5/20\n#倒數 考試 2027/3/1（只有一次的）\n\n刪掉：#刪紀念日 名稱\n提前提醒：#提醒開／#提醒關\n（日期都用國曆）", DAY_QR())];
+    if (chat && m[2] && !parseDate(m[2])) return null;
+    return m[2] ? dayAdd(m[2], m[1], ctx) : dayList();
+  }
+  if ((m = body.match(/^(?:刪|刪除|刪掉)\s*行程\s*(.+)$/))) return planDel(m[1]);
+  if ((m = body.match(/^(?:刪|刪除|刪掉)\s*(?:旅行|旅遊)\s*(.+)$/))) return tripDel(m[1]);
+  if ((m = body.match(/^行程\s*(.*)$/s))) return trip(m[1]);
+  if ((m = body.match(/^(今天|今日|明天|明日|後天|(?:\d{4}\/)?\d{1,2}\/\d{1,2})\s*的?\s*行程$/))) return trip(m[1]);
+  if ((m = body.match(/^(?:旅行|旅遊)\s*(.*)$/s))) return m[1] ? tripNew(m[1]) : trip("全部");
+  return null;
+}
+
 // ---------- 指令 ----------
 // 訊息裡提到名字就叫出選單
 const CALL_NAMES = ["豆豆", "阿豆", "小豆仔"];
 const isCall = (t: string) => CALL_NAMES.some((n) => t.includes(n));
 const HELP = () =>
   [
-    "汪！我是豆豆，會幫你們記追劇和讀書進度 🐾",
+    "汪！我是豆豆，我會記這些 🐾",
     "",
+    "【生活】不打 # 也可以，像「豆豆 買牛奶」「豆豆 明天行程」",
+    "#買 牛奶、衛生紙　加進購物清單",
+    "#購物清單　叫出清單，買到就點一下",
+    "#生日 媽媽 5/20　#紀念日 結婚 2020/5/20　#倒數 考試 2027/3/1",
+    "#紀念日　看還有幾天（#提醒開／#提醒關 提前提醒）",
+    "#旅行 花蓮 2027/3/6-3/8　先建一趟旅行",
+    "#行程 3/7 13:00 賞鯨　加行程",
+    "#行程　#行程 明天　#行程 全部　看行程",
+    "",
+    "【追劇和讀書】",
     "#查 作品名稱　問我看到哪了",
     "#+1 作品名稱　看完一集就跟我說",
     "#看完 作品名稱　整部看完了",
@@ -432,7 +785,7 @@ const HELP = () =>
     LIFF_URL ? `\n想看完整清單就點這裡汪：${LIFF_URL}` : "",
   ].join("\n").trim();
 
-async function handle(text: string, byUserId: string | null): Promise<Msg[] | string | null> {
+async function handle(text: string, byUserId: string | null, groupId?: string): Promise<Msg[] | string | null> {
   const m = text.match(/^[#＃]\s*(.*)$/s);
   if (!m) return null;
   const body = m[1].trim();
@@ -440,6 +793,8 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
 
   if (body === "" || /^(說明|選單|指令|help|menu|豆豆|阿豆|小豆仔)$/i.test(body)) return [menuCard()];
   if (/^(怎麼用|用法)$/.test(body)) return HELP();
+  const life = await home(body, { uid: byUserId, groupId });
+  if (life) return life;
 
   if (/^(觀看中|在看什麼|在看)$/.test(body)) {
     const gs = (await loadGroups(byUserId)).filter((g) => g.entries.some((e) => normSt(e.status) === "watching"));
@@ -684,6 +1039,10 @@ Deno.serve(async (req) => {
     await flushNotes();
     return new Response("ok");
   }
+  if (new URL(req.url).searchParams.has("remind")) {
+    await flushReminders();
+    return new Response("ok");
+  }
   const body = await req.text();
   if (!(await validSignature(body, req.headers.get("x-line-signature")))) {
     return new Response("bad signature", { status: 401 });
@@ -691,21 +1050,36 @@ Deno.serve(async (req) => {
   const { events = [] } = JSON.parse(body);
   for (const ev of events) {
     try {
-      if (ev.type !== "message" || ev.message?.type !== "text" || !ev.replyToken) continue;
-      const text: string = ev.message.text.trim();
-      if (!/^[#＃]/.test(text) && !isCall(text)) continue; // 平常聊天不理
+      const isPb = ev.type === "postback" && typeof ev.postback?.data === "string";
+      if (!isPb && (ev.type !== "message" || ev.message?.type !== "text") || !ev.replyToken) continue;
+      const text: string = isPb ? "" : ev.message.text.trim();
+      if (!isPb && !/^[#＃]/.test(text) && !isCall(text)) continue; // 平常聊天不理
       const lineId: string | undefined = ev.source?.userId;
       if (!lineId) continue;
       const { data: member } = await sb.from("members")
         .select("user_id,approved").eq("line_user_id", lineId).maybeSingle();
       if (!member?.approved) continue; // 不是成員就不理
+      if (isPb) {
+        const u = ev.postback.data.match(/^shop:undo:([\d,]+)$/), p = ev.postback.data.match(/^shop:(done|all):(\d+)$/);
+        if (u) {
+          await must(sb.from("shopping").update({ done: false, done_at: null }).in("id", u[1].split(",").map(Number)));
+          await reply(ev.replyToken, await shopCard("汪！放回清單了"));
+        } else if (p) await reply(ev.replyToken, await shopPostback(p[1], +p[2]));
+        continue;
+      }
+      // 「豆豆 買牛奶」：叫名字開頭，後面接生活功能的話就直接做；其他的照舊叫出選單
+      const call = text.match(/^(?:豆豆|阿豆|小豆仔)[\s　,，、!！~～:：]*(.+)$/s);
+      if (call) {
+        const life = await home(call[1].trim(), { uid: member.user_id ?? null, groupId: ev.source?.groupId }, true);
+        if (life) { await reply(ev.replyToken, life); continue; }
+      }
       const nt = text.match(/^[#＃]\s*通知\s*(開|關)?/);
       if (nt) {
         await reply(ev.replyToken, [txt(nt[1] ? await setNotify(nt[1] === "開", ev.source?.groupId) : "汪？傳「#通知開」或「#通知關」",
           qr({ label: "🔔 通知開", text: "#通知開" }, { label: "🔕 通知關", text: "#通知關" }, { label: "🐾 選單", text: "#" }))]);
         continue;
       }
-      const out = await handle(/^[#＃]/.test(text) ? text : "#", member.user_id ?? null);
+      const out = await handle(/^[#＃]/.test(text) ? text : "#", member.user_id ?? null, ev.source?.groupId);
       if (out) await reply(ev.replyToken, typeof out === "string" ? [txt(out)] : out);
     } catch (_e) {
       console.error(_e);
