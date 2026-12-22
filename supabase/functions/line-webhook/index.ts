@@ -12,9 +12,10 @@
 //   #說明 或 # 或 豆豆  叫出按鈕選單
 //   #怎麼用            列出文字版指令
 //   #買 牛奶、衛生紙   加進購物清單；#購物清單 叫出清單，點「買到了」打勾
+//   #待辦 換燈泡、洗冷氣   加待辦事項；#待辦 叫出清單，點「做完了」打勾；#刪待辦 換燈泡
 //   #紀念日 結婚 2020/5/20、#生日 媽媽 5/20、#倒數 考試 2027/3/1   #紀念日 列出倒數
 //   #旅行 花蓮 2027/3/6-3/8、#行程 3/7 13:00 賞鯨   #行程、#行程 明天、#行程 全部
-//   生活功能（買、紀念日、行程）也可以直接說「豆豆 買牛奶」「豆豆 明天行程」（資料表見 supabase/home.sql）
+//   生活功能（買、待辦、紀念日、行程）也可以直接說「豆豆 買牛奶」「豆豆 明天行程」（資料表見 supabase/home.sql）
 //   #通知開 / #通知關    App 有新增作品、開始看、看完時，要不要在這個群組通知（見 supabase/notify.sql）
 //
 // 需要的環境變數（Secrets）：
@@ -277,6 +278,7 @@ function menuCard(): Msg {
     { type: "button", style: "primary", color: "#C8874A", height: "sm", action: say("👀 現在在看什麼", "#觀看中") },
     { type: "button", style: "secondary", height: "sm", action: say("➕ 新增作品", "#新增") },
     { type: "button", style: "secondary", height: "sm", action: say("🛒 購物清單", "#購物清單") },
+    { type: "button", style: "secondary", height: "sm", action: say("📝 待辦事項", "#待辦") },
     { type: "button", style: "secondary", height: "sm", action: say("🎂 紀念日倒數", "#紀念日") },
     { type: "button", style: "secondary", height: "sm", action: say("🧳 旅行行程", "#行程") },
     { type: "button", style: "secondary", height: "sm", action: say("📖 怎麼用", "#怎麼用") },
@@ -292,7 +294,7 @@ function menuCard(): Msg {
         type: "box", layout: "vertical", spacing: "sm",
         contents: [
           { type: "text", text: "汪！我是豆豆 🐾", weight: "bold", size: "lg" },
-          { type: "text", text: "追劇、買東西、紀念日、行程我都會記，要做什麼呢？", size: "sm", color: "#888888", wrap: true },
+          { type: "text", text: "追劇、買東西、待辦、紀念日、行程我都會記，要做什麼呢？", size: "sm", color: "#888888", wrap: true },
         ],
       },
       footer: { type: "box", layout: "vertical", spacing: "sm", contents: buttons },
@@ -443,9 +445,20 @@ const card = (alt: string, title: string, contents: Msg[], quickReply: Msg, foot
   },
 });
 
-// 購物清單
+// 購物清單和待辦事項：同一張表，用 list 分開，差別只在說法
 type Shop = { id: number; name: string; done: boolean };
-const SHOP_QR = () => qr({ label: "🛒 購物清單", text: "#購物清單" }, { label: "🐾 選單", text: "#" });
+type ListKind = "shop" | "todo";
+const LISTS = {
+  shop: {
+    qrLabel: "🛒 購物清單", cmd: "#購物清單", name: "購物清單", icon: "🛒", verb: "要買", unit: "樣", ok: "買到了", okAll: "全部買到了",
+    empty: "汪！購物清單是空的 🐾\n要買什麼就跟我說，例如「豆豆 買牛奶、衛生紙」", again: "汪！這個已經買過了喔",
+  },
+  todo: {
+    qrLabel: "📝 待辦事項", cmd: "#待辦", name: "待辦事項", icon: "📝", verb: "要做", unit: "件", ok: "做完了", okAll: "全部做完了",
+    empty: "汪！待辦事項都清空了 🐾\n有事要做就跟我說，例如「豆豆 待辦 換燈泡、洗冷氣」", again: "汪！這件已經做完了喔",
+  },
+};
+const LIST_QR = (k: ListKind) => qr({ label: LISTS[k].qrLabel, text: LISTS[k].cmd }, { label: "🐾 選單", text: "#" });
 // 有頓號、逗號、換行就照它分；都沒有才用空格分，「牛奶 2瓶」的數量跟著前面那一項
 function splitItems(s: string): string[] {
   const t = s.trim();
@@ -462,33 +475,33 @@ function splitItems(s: string): string[] {
   }
   return [...new Set(parts.map((x) => x.trim().slice(0, 60)).filter(Boolean))].slice(0, 30);
 }
-const openShop = () => must<Shop[]>(sb.from("shopping").select("id,name,done").eq("done", false).order("id"));
-async function shopCard(note = ""): Promise<Msg[]> {
-  const list = await openShop();
-  if (!list.length) return [txt(`${note ? note + "\n" : ""}汪！購物清單是空的 🐾\n要買什麼就跟我說，例如「豆豆 買牛奶、衛生紙」`, SHOP_QR())];
+const openList = (k: ListKind) => must<Shop[]>(sb.from("shopping").select("id,name,done").eq("list", k).eq("done", false).order("id"));
+async function listCard(k: ListKind, note = ""): Promise<Msg[]> {
+  const list = await openList(k), L = LISTS[k];
+  if (!list.length) return [txt(`${note ? note + "\n" : ""}${L.empty}`, LIST_QR(k))];
   const max = 30;
-  const rows = list.slice(0, max).map((x) => row([{ type: "text", text: x.name, wrap: true, size: "md" }], pill(pb("買到了", `shop:done:${x.id}`))));
-  if (list.length > max) rows.push({ type: "text", text: `…後面還有 ${list.length - max} 樣，買掉前面的就會出現`, size: "xs", color: "#888888", wrap: true });
-  const c = card(`購物清單還有 ${list.length} 樣：${list.map((x) => x.name).join("、")}`, `🛒 還要買 ${list.length} 樣`, rows, SHOP_QR(),
-    list.length > 1 ? [{ type: "button", style: "secondary", height: "sm", action: pb("全部買到了", `shop:all:${Math.max(...list.map((x) => x.id))}`) }] : []);
-  return note ? [txt(note, SHOP_QR()), c] : [c];
+  const rows = list.slice(0, max).map((x) => row([{ type: "text", text: x.name, wrap: true, size: "md" }], pill(pb(L.ok, `${k}:done:${x.id}`))));
+  if (list.length > max) rows.push({ type: "text", text: `…後面還有 ${list.length - max} ${L.unit}，完成前面的就會出現`, size: "xs", color: "#888888", wrap: true });
+  const c = card(`${L.name}還有 ${list.length} ${L.unit}：${list.map((x) => x.name).join("、")}`, `${L.icon} 還${L.verb} ${list.length} ${L.unit}`, rows, LIST_QR(k),
+    list.length > 1 ? [{ type: "button", style: "secondary", height: "sm", action: pb(L.okAll, `${k}:all:${Math.max(...list.map((x) => x.id))}`) }] : []);
+  return note ? [txt(note, LIST_QR(k)), c] : [c];
 }
-async function shopAdd(raw: string, ctx: Ctx): Promise<Msg[]> {
+async function listAdd(k: ListKind, raw: string, ctx: Ctx): Promise<Msg[]> {
   const names = splitItems(raw);
-  if (!names.length) return shopCard();
-  const has = new Set((await openShop()).map((x) => norm(x.name)));
+  if (!names.length) return listCard(k);
+  const has = new Set((await openList(k)).map((x) => norm(x.name)));
   const add = names.filter((n) => !has.has(norm(n)));
-  if (add.length) await must(sb.from("shopping").insert(add.map((name) => ({ name, by_user: ctx.uid }))));
+  if (add.length) await must(sb.from("shopping").insert(add.map((name) => ({ name, list: k, by_user: ctx.uid }))));
   const dup = names.filter((n) => !add.includes(n));
-  return shopCard(`${add.length ? `汪汪！記下來了～要買${add.map((n) => `「${n}」`).join("")} 🐾` : "汪！"}${dup.length ? `${add.length ? "\n" : ""}${dup.map((n) => `「${n}」`).join("")}本來就在清單上了` : ""}`);
+  return listCard(k, `${add.length ? `汪汪！記下來了～${LISTS[k].verb}${add.map((n) => `「${n}」`).join("")} 🐾` : "汪！"}${dup.length ? `${add.length ? "\n" : ""}${dup.map((n) => `「${n}」`).join("")}本來就在清單上了` : ""}`);
 }
-async function shopByName(raw: string, del: boolean): Promise<Msg[]> {
-  const list = await openShop(), hit: Shop[] = [], miss: string[] = [];
+async function listByName(k: ListKind, raw: string, del: boolean): Promise<Msg[]> {
+  const list = await openList(k), hit: Shop[] = [], miss: string[] = [];
   for (const n of splitItems(raw)) {
-    const k = norm(n), ex = list.filter((x) => norm(x.name) === k), part = list.filter((x) => norm(x.name).includes(k));
+    const nn = norm(n), ex = list.filter((x) => norm(x.name) === nn), part = list.filter((x) => norm(x.name).includes(nn));
     const f = ex.length ? ex : part;
     if (f.length === 1) hit.push(f[0]);
-    else if (f.length > 1) return [txt(`汪？「${n}」有好幾樣：${f.map((x) => x.name).join("、")}\n名字打完整一點好嗎`, SHOP_QR())];
+    else if (f.length > 1) return [txt(`汪？「${n}」有好幾樣：${f.map((x) => x.name).join("、")}\n名字打完整一點好嗎`, LIST_QR(k))];
     else miss.push(n);
   }
   const ids = [...new Set(hit.map((x) => x.id))];
@@ -496,14 +509,14 @@ async function shopByName(raw: string, del: boolean): Promise<Msg[]> {
     await must(del ? sb.from("shopping").delete().in("id", ids) : sb.from("shopping").update({ done: true, done_at: new Date().toISOString() }).in("id", ids));
   }
   const names = [...new Set(hit.map((x) => `「${x.name}」`))].join("");
-  return shopCard([ids.length ? `汪汪！${names}${del ? "從清單拿掉了" : "買到了"} 🐾` : "", miss.length ? `清單上沒有${miss.map((n) => `「${n}」`).join("")}耶` : ""].filter(Boolean).join("\n"));
+  return listCard(k, [ids.length ? `汪汪！${names}${del ? "從清單拿掉了" : LISTS[k].ok} 🐾` : "", miss.length ? `清單上沒有${miss.map((n) => `「${n}」`).join("")}耶` : ""].filter(Boolean).join("\n"));
 }
-async function shopPostback(op: string, id: number): Promise<Msg[]> {
-  const undo = (ids: number[]) => ({ items: [{ type: "action", action: pb("↩️ 按錯了，放回去", `shop:undo:${ids.join(",")}`.slice(0, 300)) }, ...SHOP_QR().items] });
-  const q = sb.from("shopping").update({ done: true, done_at: new Date().toISOString() }).eq("done", false);
+async function listPostback(k: ListKind, op: string, id: number): Promise<Msg[]> {
+  const undo = (ids: number[]) => ({ items: [{ type: "action", action: pb("↩️ 按錯了，放回去", `${k}:undo:${ids.join(",")}`.slice(0, 300)) }, ...LIST_QR(k).items] });
+  const q = sb.from("shopping").update({ done: true, done_at: new Date().toISOString() }).eq("list", k).eq("done", false);
   // 「全部」只算按鈕出現當時的東西，之後才加的不會被一起打勾
   const got = await must<Shop[]>((op === "all" ? q.lte("id", id) : q.eq("id", id)).select("id,name,done"));
-  const out = await shopCard(got.length ? `汪汪！${cut(got.map((x) => `「${x.name}」`).join(""), 300)}買到了 🐾` : "汪！這個已經買過了喔");
+  const out = await listCard(k, got.length ? `汪汪！${cut(got.map((x) => `「${x.name}」`).join(""), 300)}${LISTS[k].ok} 🐾` : LISTS[k].again);
   if (got.length && got.length <= 30) out[out.length - 1].quickReply = undo(got.map((x) => x.id));
   return out;
 }
@@ -734,10 +747,15 @@ async function planDel(raw: string): Promise<Msg[]> {
 // chat：不打 # 的聊天說法，沒寫日期的（例如「生日快樂」）就不當成指令
 async function home(body: string, ctx: Ctx, chat = false): Promise<Msg[] | null> {
   let m: RegExpMatchArray | null;
-  if (/^(購物清單|採買清單|買什麼|要買什麼|買(完|到|好)了?|買了)$/.test(body)) return shopCard();
-  if ((m = body.match(/^(買到了?|買了|買好了|買完了?)[\s:：]*(.+)$/s))) return shopByName(m[2], false);
-  if ((m = body.match(/^(不買了?|不用買了?)[\s:：]*(.+)$/s))) return shopByName(m[2], true);
-  if ((m = body.match(/^(?:要買|幫我買|買)[\s:：]*(.*)$/s))) return shopAdd(m[1], ctx);
+  if (/^(購物清單|採買清單|買什麼|要買什麼|買(完|到|好)了?|買了)$/.test(body)) return listCard("shop");
+  if ((m = body.match(/^(買到了?|買了|買好了|買完了?)[\s:：]*(.+)$/s))) return listByName("shop", m[2], false);
+  if ((m = body.match(/^(不買了?|不用買了?)[\s:：]*(.+)$/s))) return listByName("shop", m[2], true);
+  if ((m = body.match(/^(?:要買|幫我買|買)[\s:：]*(.*)$/s))) return listAdd("shop", m[1], ctx);
+  // 「代辦」是常見的打法，一起認
+  if ((m = body.match(/^(?:刪|刪除|刪掉)\s*[待代]辦(?:事項)?[\s:：]*(.+)$/s))) return listByName("todo", m[1], true);
+  if (/^(做完|完成|做好)了?$/.test(body)) return listCard("todo");
+  if ((m = body.match(/^(?:做完了?|完成了?|做好了)[\s:：]*(.+)$/s))) return listByName("todo", m[1], false);
+  if ((m = body.match(/^(?:(?:新增|加入|加|記)\s*)?[待代]辦(?:事項|清單)?[\s:：]*(.*)$/s))) return listAdd("todo", m[1], ctx);
   if ((m = body.match(/^提醒\s*(開|關)$/))) return setRemind(m[1] === "開", ctx);
   if ((m = body.match(/^(?:刪|刪除|刪掉)\s*(?:紀念日|生日|倒數)\s*(.+)$/))) return dayDel(m[1]);
   if ((m = body.match(/^(紀念日|生日|倒數)\s*(.*)$/s))) {
@@ -764,6 +782,7 @@ const HELP = () =>
     "【生活】不打 # 也可以，像「豆豆 買牛奶」「豆豆 明天行程」",
     "#買 牛奶、衛生紙　加進購物清單",
     "#購物清單　叫出清單，買到就點一下",
+    "#待辦 換燈泡、洗冷氣　加待辦事項（#待辦 叫出清單）",
     "#生日 媽媽 5/20　#紀念日 結婚 2020/5/20　#倒數 考試 2027/3/1",
     "#紀念日　看還有幾天（#提醒開／#提醒關 提前提醒）",
     "#旅行 花蓮 2027/3/6-3/8　先建一趟旅行",
@@ -1060,11 +1079,11 @@ Deno.serve(async (req) => {
         .select("user_id,approved").eq("line_user_id", lineId).maybeSingle();
       if (!member?.approved) continue; // 不是成員就不理
       if (isPb) {
-        const u = ev.postback.data.match(/^shop:undo:([\d,]+)$/), p = ev.postback.data.match(/^shop:(done|all):(\d+)$/);
+        const u = ev.postback.data.match(/^(shop|todo):undo:([\d,]+)$/), p = ev.postback.data.match(/^(shop|todo):(done|all):(\d+)$/);
         if (u) {
-          await must(sb.from("shopping").update({ done: false, done_at: null }).in("id", u[1].split(",").map(Number)));
-          await reply(ev.replyToken, await shopCard("汪！放回清單了"));
-        } else if (p) await reply(ev.replyToken, await shopPostback(p[1], +p[2]));
+          await must(sb.from("shopping").update({ done: false, done_at: null }).in("id", u[2].split(",").map(Number)));
+          await reply(ev.replyToken, await listCard(u[1] as ListKind, "汪！放回清單了"));
+        } else if (p) await reply(ev.replyToken, await listPostback(p[1] as ListKind, p[2], +p[3]));
         continue;
       }
       // 「豆豆 買牛奶」：叫名字開頭，後面接生活功能的話就直接做；其他的照舊叫出選單
