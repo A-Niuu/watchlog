@@ -111,6 +111,9 @@ nav span{font-weight:500;opacity:.75;margin-inline-start:4px;font-size:13px}
 .stars button{background:none;border:0;font-size:28px;min-width:44px;min-height:44px;color:var(--mute);padding:0}
 .stars button.on{color:#f5a623}
 .foot{display:flex;gap:8px;margin-top:18px;flex-wrap:wrap}
+.epgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(52px,1fr));gap:8px}
+.epgrid button{min-height:44px;border-radius:10px;border:1px solid var(--line);background:none;font-size:15px;font-weight:600;color:inherit}
+.epgrid button[aria-pressed="true"]{background:var(--acc);border-color:var(--acc);color:#fff}
 .foot .sp{flex:1}
 .del{color:var(--acc2)}
 .cov{display:grid;grid-template-columns:96px minmax(0,1fr);gap:14px;align-items:start}
@@ -218,6 +221,15 @@ a.imdb:hover{background:#ffd84d}
  <div class="sheet det" id="det"></div>
 </div>
 
+<div class="ov" id="ov5" role="dialog" aria-modal="true" aria-labelledby="epT">
+ <div class="sheet">
+  <h2 id="epT">看過哪幾集</h2>
+  <p id="epSub" style="margin:-6px 0 12px;color:var(--mut);font-size:14px"></p>
+  <div class="epgrid" id="epGrid"></div>
+  <div class="foot"><button type="button" class="btn" id="epAll">全部看過</button><button type="button" class="btn" id="epNone">全部清除</button><span class="sp"></span><button type="button" class="btn main" id="epDone">完成</button></div>
+ </div>
+</div>
+
 <div class="ov" id="ov3" role="dialog" aria-modal="true" aria-labelledby="sT">
  <form class="sheet" id="sForm" autocomplete="off">
   <h2 id="sT">編輯系列</h2>
@@ -269,16 +281,18 @@ const SST=[['watching','觀看中'],['waiting','等續集'],['plan','想看'],['
 const ESL=Object.fromEntries(EST), SSL=Object.fromEntries(SST);
 const BOOK_PLATS=['紙本書','電子書','有聲書','圖書館','其他'];
 const isBook=it=>it&&it.type==='book';
-const PROG=['status','ep','rating'];
+const PROG=['status','ep','rating','seen'];
+const isVar=it=>it&&it.type==='variety';
+const seenOf=it=>Array.isArray(it?.seen)?it.seen:[];
 // 各自記進度的作品：用目前登入者的進度當作這部作品的狀態
 function view(it){
  if(!it||!it.split)return it;
  const mine=(me&&it.per&&it.per[me])||{status:it.status,ep:it.ep,rating:0};
- return {...it,status:mine.status||'plan',ep:mine.ep||0,rating:mine.rating||0};
+ return {...it,status:mine.status||'plan',ep:mine.ep||0,rating:mine.rating||0,seen:mine.seen||[]};
 }
 function others(it){
  if(!it||!it.split||!it.per)return[];
- return Object.entries(it.per).filter(([u])=>u!==me).map(([u,p])=>({name:names.get(u)||'對方',it:{...it,status:p.status||'plan',ep:p.ep||0,rating:p.rating||0}}));
+ return Object.entries(it.per).filter(([u])=>u!==me).map(([u,p])=>({name:names.get(u)||'對方',it:{...it,status:p.status||'plan',ep:p.ep||0,rating:p.rating||0,seen:p.seen||[]}}));
 }
 function otherLine(it){const o=others(it);return o.length?`<div class="memo">${o.map(x=>esc(x.name)+'：'+progText(x.it).replace(/<[^>]+>/g,'')).join('・')}</div>`:''}
 const PLATS=['Netflix','Disney+','巴哈姆特動畫瘋','LINE TV','friDay影音','KKTV','MyVideo','Hami Video','CATCHPLAY+','HBO Max','Prime Video','Apple TV+','愛奇藝','公視+','YouTube','Weverse','電影院','其他'];
@@ -387,6 +401,12 @@ function progText(it){
  const st=normSt(it.status);
  if(st==='skip')return'不打算看';
  if(it.type==='movie')return st==='done'?'已看完':st==='plan'?'還沒看':st==='dropped'?'沒看完':'還沒看完';
+ if(isVar(it)){
+  const n=seenOf(it).length;
+  if(st==='done')return'已看完'+(it.total?` <small>（共 ${it.total} 集）</small>`:'');
+  if(!n)return st==='dropped'?'沒看':'還沒看';
+  return'已看 '+n+' 集'+(it.total?' <small>／ 共 '+it.total+' 集</small>':'');
+ }
  if(isBook(it)){
   if(st==='plan'&&!it.ep)return'還沒開始讀';
   if(st==='done')return'已讀完'+(it.total?` <small>（共 ${it.total} 頁）</small>`:'');
@@ -398,7 +418,7 @@ function progText(it){
  const s=it.season?'第 '+it.season+' 季 ':'';
  return s+'第 '+(it.ep||0)+' 集'+(it.total?' <small>／ 共 '+it.total+' 集</small>':'');
 }
-function pct(it){return it.type!=='movie'&&it.total?Math.min(100,(it.ep||0)/it.total*100):null}
+function pct(it){if(isVar(it))return it.total?Math.min(100,seenOf(it).length/it.total*100):null;return it.type!=='movie'&&it.total?Math.min(100,(it.ep||0)/it.total*100):null}
 function coverSrc(it){
  if(!it)return'';
  if(it.cover&&/^[\w.-]+$/.test(it.cover))return coverUrl(it.cover);
@@ -479,7 +499,7 @@ function card(x){
  if(x.total>1){
   const g=x.goal||x.total;
   body=`<div class="prog"><span class="cnt">${x.done}</span> / ${g} 部已看完${x.goal<x.total?` <small>（${x.total-x.goal} 部不打算看）</small>`:''}</div><div class="meter"><i style="width:${(x.done/g*100).toFixed(1)}%"></i></div>`;
-  if(e)body+=`<div class="memo">${normSt(e.status)==='watching'?(isBook(e)?'正在讀':'正在看'):'下一部'}：${esc(e.title)}${e.type!=='movie'&&e.ep?'・'+progText(e).replace(/<[^>]+>/g,''):''}</div>`;
+  if(e)body+=`<div class="memo">${normSt(e.status)==='watching'?(isBook(e)?'正在讀':'正在看'):'下一部'}：${esc(e.title)}${e.type!=='movie'&&(e.ep||seenOf(e).length)?'・'+progText(e).replace(/<[^>]+>/g,''):''}</div>`;
  }else if(x.total===1){
   const one=x.entries[0],p=pct(one);
   body=`<div class="prog">${one.split?esc(names.get(me)||'我')+'：':''}${progText(one)}</div>${p!=null?`<div class="meter"><i style="width:${p.toFixed(1)}%"></i></div>`:''}`;
@@ -488,8 +508,8 @@ function card(x){
  }else body='<div class="prog">還沒有作品</div>';
  let acts='';
  if(e&&normSt(e.status)!=='done'&&normSt(e.status)!=='skip'){
-  const ended=e.type!=='movie'&&e.total&&(e.ep||0)>=e.total;
-  acts+=e.type==='movie'||ended?`<button class="btn main" data-act="done" data-id="${esc(e.id)}">${isBook(e)?'讀完了':'看完了'}</button>`:isBook(e)?`<button class="btn main" data-act="page" data-id="${esc(e.id)}">讀到第幾頁</button>`:`<button class="btn main" data-act="plus" data-id="${esc(e.id)}">＋1 集</button>`;
+  const ended=e.type!=='movie'&&!isVar(e)&&e.total&&(e.ep||0)>=e.total;
+  acts+=e.type==='movie'||ended?`<button class="btn main" data-act="done" data-id="${esc(e.id)}">${isBook(e)?'讀完了':'看完了'}</button>`:isBook(e)?`<button class="btn main" data-act="page" data-id="${esc(e.id)}">讀到第幾頁</button>`:isVar(e)?`<button class="btn main" data-act="eps" data-id="${esc(e.id)}">看過哪幾集</button>`:`<button class="btn main" data-act="plus" data-id="${esc(e.id)}">＋1 集</button>`;
  }
  acts+=`<button class="btn" data-open="${sid}">${x.total>1?'查看系列':'詳細'}</button>`;
  return `<article class="card"><div class="poster${src?' has':''}" style="background:${hue(x.s.title)}" aria-hidden="true">${poster}</div><div class="body">
@@ -512,7 +532,7 @@ function renderDetail(){
   const st=normSt(e.status),done=st==='done',t=coverSrc(e),p=pct(e);
   const tg=[e.year?e.year+' 年':null,x.types.length>1?TYPE[e.type]:null,e.author,e.platform,st!=='done'&&st!=='watching'?ESL[st]:null].filter(Boolean).map(v=>`<span>${esc(v)}</span>`).join('');
   let a=`<button class="chk" data-act="toggle" data-id="${esc(e.id)}" aria-pressed="${done}">${isBook(e)?(done?'✓ 讀完了':'標記讀完'):(done?'✓ 看完了':'標記看完')}</button>`;
-  if(!done&&st!=='skip'&&e.type!=='movie')a+=isBook(e)?`<button class="btn" data-act="page" data-id="${esc(e.id)}">讀到第幾頁</button>`:`<button class="btn" data-act="plus" data-id="${esc(e.id)}">＋1 集</button>`;
+  if(!done&&st!=='skip'&&e.type!=='movie')a+=isBook(e)?`<button class="btn" data-act="page" data-id="${esc(e.id)}">讀到第幾頁</button>`:isVar(e)?`<button class="btn" data-act="eps" data-id="${esc(e.id)}">看過哪幾集</button>`:`<button class="btn" data-act="plus" data-id="${esc(e.id)}">＋1 集</button>`;
   a+=`<button class="btn" data-act="edit" data-id="${esc(e.id)}">編輯</button>`;
   return `<div class="ent${done?' isdone':''}${st==='skip'?' isskip':''}">
    <div class="einfo"><button class="ettl" data-act="edit" data-id="${esc(e.id)}">${esc(e.title)}</button>
@@ -568,6 +588,7 @@ function act(b){
  const it=view(raw),prev={...raw};
  if(a==='plus'){const ep=(it.ep||0)+1;const patch={ep};if(normSt(it.status)==='plan')patch.status='watching';touch(it,patch);
   toast(`${it.title}：看到第 ${ep} 集`+(it.total&&ep>=it.total?'，這部看完了嗎？可以按「看完了」':''),'復原',()=>put(prev));}
+ if(a==='eps')return openEps(raw);
  if(a==='page'){
   const v=prompt(`${it.title}\n讀到第幾頁？（也可以打 +20 表示往後 20 頁）`,it.ep||'');
   if(v==null||!String(v).trim())return;
@@ -651,6 +672,38 @@ $('sDel').onclick=()=>{
  toast(`已刪除「${x.s.title}」和其中 ${es.length} 部作品`,'復原',()=>batch(()=>{if(sv)putS(sv);es.forEach(put)}));
 };
 
+/* ---------- variety episodes ---------- */
+let epItem=null,epSel=new Set(),epPrev=null;
+function openEps(raw){
+ const it=view(raw);epItem=raw;epPrev={...raw};epSel=new Set(seenOf(it));
+ $('epT').textContent=it.title;
+ drawEps();$('ov5').classList.add('on');
+}
+function drawEps(){
+ const it=view(epItem),max=Math.max(it.total||0,...epSel,0)||12;
+ $('epSub').textContent=`點一下標記看過，再點一次取消。已看 ${epSel.size}${it.total?' ／ '+it.total:''} 集`+(it.split?`（${names.get(me)||'我'}的紀錄）`:'');
+ $('epGrid').innerHTML=Array.from({length:max},(_,i)=>i+1).map(n=>`<button type="button" data-ep="${n}" aria-pressed="${epSel.has(n)}">${n}</button>`).join('');
+}
+function saveEps(){
+ if(!epItem)return;
+ const it=view(epItem),seen=[...epSel].sort((a,b)=>a-b),before=seenOf(it);
+ const same=seen.length===before.length&&seen.every((v,i)=>v===before[i]);
+ if(!same){
+  const st=normSt(it.status);const patch={seen};
+  if(it.total&&seen.length>=it.total)patch.status='done';
+  else if(seen.length&&(st==='plan'||st==='done'))patch.status='watching';
+  else if(!seen.length&&st==='watching')patch.status='plan';
+  const prev=epPrev;touch(it,patch);
+  toast(`${it.title}：已看 ${seen.length}${it.total?' ／ '+it.total:''} 集`+(patch.status==='done'?'，全部看完了！':''),'復原',()=>put(prev));
+ }
+ epItem=null;$('ov5').classList.remove('on');
+}
+$('epGrid').addEventListener('click',e=>{const b=e.target.closest('[data-ep]');if(!b)return;const n=+b.dataset.ep;epSel.has(n)?epSel.delete(n):epSel.add(n);drawEps()});
+$('epAll').addEventListener('click',()=>{const t=view(epItem).total||0;for(let i=1;i<=t;i++)epSel.add(i);drawEps()});
+$('epNone').addEventListener('click',()=>{epSel.clear();drawEps()});
+$('epDone').addEventListener('click',saveEps);
+$('ov5').addEventListener('click',e=>{if(e.target.id==='ov5')saveEps()});
+
 /* ---------- entry form ---------- */
 $('fStatus').innerHTML=EST.map(([k,l])=>`<option value="${k}">${l}</option>`).join('');
 function drawPlats(v){const L=formType==='book'?BOOK_PLATS:PLATS;const known=L.includes(v)||!v;
@@ -659,7 +712,7 @@ function drawPlats(v){const L=formType==='book'?BOOK_PLATS:PLATS;const known=L.i
 function drawType(){$('fType').innerHTML=TYPES.map(([k,l])=>`<button type="button" data-t="${k}" aria-pressed="${formType===k}">${l}</button>`).join('');
  const bk=formType==='book';
  $('epRow').hidden=formType==='movie';$('fSeasonL').hidden=bk;$('fAuthorL').hidden=!bk;$('fImdbL').hidden=bk;
- $('fPlatT').textContent=bk?'形式':'平台';const BL={watching:'閱讀中',plan:'想讀',done:'已讀完',dropped:'沒讀完',skip:'不打算讀'};[...$('fStatus').options].forEach(o=>o.text=bk?BL[o.value]:ESL[o.value]);$('fEpT').textContent=bk?'讀到第幾頁':'看到第幾集';$('fTotalT').textContent=bk?'全書共幾頁':'本季共幾集';
+ $('fPlatT').textContent=bk?'形式':'平台';const BL={watching:'閱讀中',plan:'想讀',done:'已讀完',dropped:'沒讀完',skip:'不打算讀'};[...$('fStatus').options].forEach(o=>o.text=bk?BL[o.value]:ESL[o.value]);$('fEpT').textContent=bk?'讀到第幾頁':'看到第幾集';$('fEpT').parentElement.hidden=formType==='variety';$('fTotalT').textContent=bk?'全書共幾頁':'本季共幾集';
  const cur=$('fPlat').value==='其他'?$('fPlatOther').value.trim():$('fPlat').value;
  if(!!$('fPlat').dataset.book!==bk){$('fPlat').dataset.book=bk?'1':'';drawPlats((bk?BOOK_PLATS:PLATS).includes(cur)?cur:'')}}
 function drawStars(){$('fStars').innerHTML=[1,2,3,4,5].map(n=>`<button type="button" data-s="${n}" class="${n<=formRating?'on':''}" aria-label="${n} 顆星">${n<=formRating?'★':'☆'}</button>`).join('')}
@@ -860,6 +913,7 @@ $('delBtn').onclick=()=>{
  toast(`已刪除「${it.title}」`,'復原',()=>batch(()=>{if(s)putS(s);put(it)}));
 };
 document.addEventListener('keydown',e=>{if(e.key!=='Escape')return;
+ if($('ov5').classList.contains('on'))return saveEps();
  if($('ov').classList.contains('on'))return closeForm();
  if($('ov3').classList.contains('on'))return closeSeriesForm();
  if($('ov2').classList.contains('on'))return $('ov2').classList.remove('on');
