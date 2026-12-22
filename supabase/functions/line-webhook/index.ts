@@ -8,6 +8,7 @@
 //   #新增 動畫 名稱   新增一部想看的作品（只有名稱，詳細資料請 Claude 補）
 //   #開始 名稱        把想看的作品改成觀看中
 //   #讀到 書名 120    書籍記錄讀到第幾頁（+20 表示往後 20 頁）
+//   #看了 名稱 5 8 12 綜藝節目逐集打勾（也可以寫 5-8）
 //   #說明 或 # 或 豆豆  叫出按鈕選單
 //   #怎麼用            列出文字版指令
 //
@@ -84,8 +85,9 @@ type Item = {
   season?: number | null; ep?: number | null; total?: number | null;
   year?: number | null; order?: number | null; created?: number; updated?: number;
   rating?: number;
-  // 各自記進度：per[user_id] 放每個人自己的 status、ep、rating
-  split?: boolean; per?: Record<string, { status?: string; ep?: number | null; rating?: number; updated?: number }>;
+  seen?: number[]; // 綜藝：看過的集數（跳著看）
+  // 各自記進度：per[user_id] 放每個人自己的 status、ep、rating、seen
+  split?: boolean; per?: Record<string, { status?: string; ep?: number | null; rating?: number; seen?: number[]; updated?: number }>;
   _raw?: Item;
 };
 type Series = { id: string; title: string; waiting?: boolean; cover?: string };
@@ -100,14 +102,14 @@ const MEMBER_NAMES = new Map<string, string>();
 // 各自記進度的作品：換成這個人自己的進度
 function viewFor(it: Item, uid: string | null): Item {
   if (!it.split) return it;
-  const mine = (uid && it.per?.[uid]) || { status: it.status, ep: it.ep, rating: 0 };
-  return { ...it, status: mine.status ?? "plan", ep: mine.ep ?? 0, rating: mine.rating ?? 0, _raw: it };
+  const mine = (uid && it.per?.[uid]) || { status: it.status, ep: it.ep, rating: 0, seen: it.seen };
+  return { ...it, status: mine.status ?? "plan", ep: mine.ep ?? 0, rating: mine.rating ?? 0, seen: mine.seen ?? [], _raw: it };
 }
 function otherText(it: Item, uid: string | null): string {
   const raw = it._raw ?? it;
   if (!raw.split || !raw.per) return "";
   const parts = Object.entries(raw.per).filter(([u]) => u !== uid)
-    .map(([u, p]) => `${MEMBER_NAMES.get(u) ?? "對方"}：${progress({ ...raw, status: p.status ?? "plan", ep: p.ep ?? 0 })}`);
+    .map(([u, p]) => `${MEMBER_NAMES.get(u) ?? "對方"}：${progress({ ...raw, status: p.status ?? "plan", ep: p.ep ?? 0, seen: p.seen ?? [] })}`);
   return parts.length ? `\n（${parts.join("・")}）` : "";
 }
 
@@ -154,6 +156,12 @@ function progress(it: Item) {
     if (st === "plan" && !it.ep) return "還沒開始讀";
     return `第 ${it.ep || 0} 頁${it.total ? `／共 ${it.total} 頁` : ""}`;
   }
+  if (it.type === "variety") {
+    const n = (it.seen ?? []).length;
+    if (st === "done") return "已看完";
+    if (!n) return "還沒看";
+    return `已看 ${n} 集${it.total ? `／共 ${it.total} 集` : ""}`;
+  }
   if (st === "done") return "已看完";
   if (st === "plan" && !it.ep) return "還沒開始";
   return `第 ${it.ep || 0} 集${it.total ? `／共 ${it.total} 集` : ""}`;
@@ -161,7 +169,7 @@ function progress(it: Item) {
 // 作品名稱；跟系列同名而且有季數時補上「第 N 季」
 function label(it: Item, seriesTitle?: string) {
   const same = !seriesTitle || it.title === seriesTitle;
-  return same && it.season && !/第.+季|season/i.test(it.title) ? `${it.title} 第 ${it.season} 季` : it.title;
+  return same && it.season && it.type !== "variety" && !/第.+季|season/i.test(it.title) ? `${it.title} 第 ${it.season} 季` : it.title;
 }
 
 // 找要操作的對象：先看作品名稱是否只對到一部，再看系列名稱
@@ -191,8 +199,8 @@ async function saveItem(it: Item, patch: Partial<Item>, byUserId: string | null)
   let next: Item;
   if (raw.split && byUserId) {
     const pp: Record<string, unknown> = {}, rest: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(patch)) (["status", "ep", "rating"].includes(k) ? pp : rest)[k] = v;
-    const mine = { ...(raw.per?.[byUserId] ?? { status: it.status, ep: it.ep, rating: it.rating ?? 0 }), ...pp, updated: now };
+    for (const [k, v] of Object.entries(patch)) (["status", "ep", "rating", "seen"].includes(k) ? pp : rest)[k] = v;
+    const mine = { ...(raw.per?.[byUserId] ?? { status: it.status, ep: it.ep, rating: it.rating ?? 0, seen: it.seen ?? [] }), ...pp, updated: now };
     next = { ...raw, ...rest, per: { ...(raw.per ?? {}), [byUserId]: mine }, updated: now };
   } else {
     next = { ...raw, ...patch, updated: now };
@@ -283,6 +291,41 @@ function pageHint(it: Item, nm: string): Msg[] {
   ))];
 }
 
+// 「5,8,12-14」→ [5,8,12,13,14]
+function parseEps(s: string, total: number): number[] {
+  const out = new Set<number>();
+  for (const part of s.replace(/集/g, "").split(/[,，、]+/)) {
+    const m = part.match(/^(\d+)(?:[\-~～](\d+))?$/);
+    if (!m) continue;
+    const a = +m[1], b = m[2] ? +m[2] : a;
+    for (let i = Math.min(a, b); i <= Math.max(a, b) && i - Math.min(a, b) < 500; i++) if (i >= 1 && (!total || i <= total)) out.add(i);
+  }
+  return [...out].sort((x, y) => x - y);
+}
+async function markSeen(it: Item, g: Group, eps: number[], byUserId: string | null): Promise<Msg[]> {
+  const nm = it.title; // 綜藝一年一季，用作品名稱才不會記錯年份
+  const before = new Set(it.seen ?? []);
+  const added = eps.filter((e) => !before.has(e));
+  const seen = [...new Set([...before, ...eps])].sort((a, b) => a - b);
+  const patch: Partial<Item> = { seen };
+  const st = normSt(it.status);
+  if (it.total && seen.length >= it.total) patch.status = "done";
+  else if (st === "plan" || st === "done") patch.status = "watching";
+  if (added.length) await saveItem(it, patch, byUserId);
+  const next = { ...it, ...patch };
+  let msg = added.length
+    ? `汪汪！記好了～${whoPre(it, byUserId)}${it.title} 第 ${added.join("、")} 集打勾了：${progress(next)} 🐾`
+    : `汪！第 ${eps.join("、")} 集本來就看過了喔：${progress(it)}`;
+  if (patch.status === "done" && added.length) msg += "\n嗷嗚～這一年的全部看完了，好棒棒！";
+  msg += otherText(it, byUserId);
+  const miss = it.total ? Array.from({ length: it.total }, (_, i) => i + 1).filter((e) => !seen.includes(e)) : [];
+  if (miss.length && miss.length <= 10) msg += `\n還沒看：第 ${miss.join("、")} 集`;
+  return [txt(msg, qr(
+    ...(miss.length ? [{ label: `看了第 ${miss[0]} 集`, text: `#看了 ${nm} ${miss[0]}` }] : []),
+    { label: "查進度", text: `#查 ${nm}` }, { label: "👀 觀看中", text: "#觀看中" },
+  ))];
+}
+
 async function addWork(title: string, type: string, byUserId: string | null) {
   const now = Date.now();
   const sid = newId("s");
@@ -317,6 +360,7 @@ const HELP = () =>
     "#新增 動畫／劇／綜藝／電影／書 名稱　加一部想看的",
     "#開始 作品名稱　開始看想看的那一部",
     "#讀到 書名 120（或 +20）　記錄讀到第幾頁",
+    "#看了 節目名 5 8 12（或 5-8）　綜藝跳著看，記看過哪幾集",
     "#各自 作品名稱　兩個人各自記進度（#共用 改回一起記）",
     "#（或叫「豆豆」「阿豆」「小豆仔」）　叫出按鈕選單",
     LIFF_URL ? `\n想看完整清單就點這裡汪：${LIFF_URL}` : "",
@@ -366,6 +410,11 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
     if (!it) return `汪？「${r.group.s.title}」沒有正在看或想看的作品耶`;
     if (it.type === "movie") return `汪，「${it.title}」是電影喔，看完傳「#看完 ${it.title}」給我就好`;
     if (it.type === "book") return pageHint(it, r.group.s.id.startsWith("~") ? it.title : r.group.s.title);
+    if (it.type === "variety") {
+      const seen = it.seen ?? [];
+      const nx = seen.length ? Math.max(...seen) + 1 : 1;
+      return markSeen(it, r.group, [nx], byUserId);
+    }
     const ep = (it.ep || 0) + 1;
     const patch: Partial<Item> = { ep };
     if (normSt(it.status) === "plan") patch.status = "watching";
@@ -385,8 +434,27 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
     if (!it) return `汪？「${r.group.s.title}」沒有正在看的作品耶`;
     const patch: Partial<Item> = { status: "done" };
     if (it.type !== "movie" && it.total) patch.ep = it.total;
+    if (it.type === "variety" && it.total) patch.seen = Array.from({ length: it.total }, (_, i) => i + 1);
     await saveItem(it, patch, byUserId);
     return `嗷嗚～！「${it.title}」${it.type === "book" ? "讀" : "看"}完了，好棒棒 🐾`;
+  }
+
+  if ((mm = body.match(/^(看了|看過|打勾)\s*(.*)$/))) {
+    const toks = mm[2].trim().split(/\s+/).filter(Boolean);
+    const groups = await loadGroups(byUserId);
+    for (let k = 1; k < toks.length; k++) {
+      const epToks = toks.slice(toks.length - k);
+      if (!epToks.every((t) => /^[\d,，、\-~～]+集?$/.test(t))) break;
+      const r = find(groups, toks.slice(0, toks.length - k).join(" "));
+      if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
+      const it = r.item ?? r.group?.cur;
+      if (!r.group || !it) continue;
+      if (it.type !== "variety") return it.type === "book" ? pageHint(it, it.title) : `汪，「${it.title}」不是綜藝喔，用「#+1 ${it.title}」一集一集記就好 🐾`;
+      const eps = parseEps(epToks.join(","), it.total ?? 0);
+      if (!eps.length) break;
+      return markSeen(it, r.group, eps, byUserId);
+    }
+    return "汪？要像這樣傳：#看了 GOING SEVENTEEN 2026 5 8 12\n（連續的可以寫 5-8）";
   }
 
   if ((mm = body.match(/^(讀到|看到|頁)\s*(.+?)\s*([+＋]?\d+)\s*頁?$/))) {
@@ -460,7 +528,7 @@ async function handle(text: string, byUserId: string | null): Promise<Msg[] | st
       let next: Item;
       if (split) {
         const per: NonNullable<Item["per"]> = {};
-        for (const u of MEMBER_NAMES.keys()) per[u] = { status: raw.status ?? "plan", ep: raw.ep ?? 0, rating: raw.rating ?? 0, updated: now };
+        for (const u of MEMBER_NAMES.keys()) per[u] = { status: raw.status ?? "plan", ep: raw.ep ?? 0, rating: raw.rating ?? 0, seen: raw.seen ?? [], updated: now };
         next = { ...raw, split: true, per, updated: now };
       } else {
         const mine = (byUserId && raw.per?.[byUserId]) || {};
