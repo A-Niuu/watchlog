@@ -314,7 +314,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const newId=p=>p+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 const normSt=s=>s==='waiting'?'done':(ESL[s]?s:'watching');
 
-let items=new Map(), series=new Map(), tab='watching', type='all', sort='updated', q='';
+let items=new Map(), series=new Map(), tab='all', type='all', sort='updated', q='';
 let editing=null, formType='drama', formRating=0, openSid=null, editingS=null, presetSid=null;
 let supa=null, pathI='items', pathS='series', local=false, loaded=false, me=null;
 const who=new Map(), names=new Map();
@@ -487,7 +487,7 @@ function render(){
  const all=[...G.values()].filter(x=>x.total>0||!x.s.virtual);
  const cnt=k=>all.filter(x=>x.status===k).length;
  $('stats').innerHTML=[['watching','觀看中'],['waiting','等續集'],['done','已看完']].map(([k,l])=>`<span><b>${cnt(k)}</b>${l}</span>`).join('')+`<span><b>${all.length}</b>個系列</span><span><b>${items.size}</b>部作品</span>`;
- $('tabs').innerHTML=[...SST.filter(t=>t[0]!=='skip'),['all','全部']].map(([k,l])=>`<button data-tab="${k}" aria-current="${tab===k}">${l}<span>${k==='all'?all.length:cnt(k)}</span></button>`).join('');
+ $('tabs').innerHTML=[['all','全部'],...SST.filter(t=>t[0]!=='skip')].map(([k,l])=>`<button data-tab="${k}" aria-current="${tab===k}">${l}<span>${k==='all'?all.length:cnt(k)}</span></button>`).join('');
  $('types').innerHTML=[['all','全部類型'],...TYPES].map(([k,l])=>`<button class="chip" data-type="${k}" aria-pressed="${type===k}">${l}</button>`).join('')+
   `<select id="sort" aria-label="排序"><option value="updated"${sort==='updated'?' selected':''}>最近更新</option><option value="title"${sort==='title'?' selected':''}>名稱</option><option value="imdb"${sort==='imdb'?' selected':''}>IMDb 評分</option><option value="rating"${sort==='rating'?' selected':''}>我的評分</option></select>`;
  if(openSid)renderDetail();
