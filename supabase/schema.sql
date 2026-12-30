@@ -61,6 +61,23 @@ drop trigger if exists items_touch on public.items;
 create trigger items_touch before insert or update on public.items
   for each row execute function public.touch_row();
 
+-- ========== 只有自己看得到的作品 ==========
+-- data.hidden 存設定的人的 user_id；沒有這個欄位就是大家都看得到。
+-- 系列設了 hidden，底下的作品也一起看不到。別人讀不到、改不到，也收不到即時同步。
+create or replace function public.can_see(d jsonb)
+returns boolean language sql stable set search_path = ''
+as $$
+  select coalesce(d->>'hidden', '') in ('', coalesce(auth.uid()::text, ''));
+$$;
+create or replace function public.can_see_item(d jsonb)
+returns boolean language sql stable security definer set search_path = ''
+as $$
+  select public.can_see(d) and not exists (
+    select 1 from public.series s where s.id = d->>'sid' and not public.can_see(s.data));
+$$;
+revoke all on function public.can_see(jsonb), public.can_see_item(jsonb) from public, anon;
+grant execute on function public.can_see(jsonb), public.can_see_item(jsonb) to authenticated, service_role;
+
 -- ========== 權限（RLS） ==========
 alter table public.members enable row level security;
 alter table public.series  enable row level security;
@@ -72,11 +89,13 @@ create policy "members can read members" on public.members
 
 drop policy if exists "members manage series" on public.series;
 create policy "members manage series" on public.series
-  for all to authenticated using (public.is_member()) with check (public.is_member());
+  for all to authenticated using (public.is_member() and public.can_see(data))
+  with check (public.is_member() and public.can_see(data));
 
 drop policy if exists "members manage items" on public.items;
 create policy "members manage items" on public.items
-  for all to authenticated using (public.is_member()) with check (public.is_member());
+  for all to authenticated using (public.is_member() and public.can_see_item(data))
+  with check (public.is_member() and public.can_see_item(data));
 
 -- 開放給 API 使用（新版 Supabase 預設不會自動開放新表；實際能讀寫哪些資料仍由上面的 RLS 決定）
 grant usage on schema public to authenticated, service_role;

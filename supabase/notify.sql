@@ -39,6 +39,15 @@ as $$
     else d->>'status' end);
 $$;
 
+-- 設成「只有我看得到」的作品（自己或整個系列），不通知
+create or replace function public.is_hidden(d jsonb)
+returns boolean language sql stable security definer set search_path = ''
+as $$
+  select coalesce(d->>'hidden', '') <> '' or exists (
+    select 1 from public.series s where s.id = d->>'sid' and coalesce(s.data->>'hidden', '') <> '');
+$$;
+revoke all on function public.is_hidden(jsonb) from public, anon, authenticated;
+
 create or replace function public.queue_notification()
 returns trigger language plpgsql security definer set search_path = ''
 as $$
@@ -49,6 +58,7 @@ begin
   -- 在群組用指令改的，豆豆當場就回覆了，不用再通知
   if coalesce(current_setting('role', true), '') = 'service_role' then return null; end if;
   if not exists (select 1 from public.bot_settings where key = 'notify_target') then return null; end if;
+  if public.is_hidden(new.data) then return null; end if;
 
   if tg_op = 'INSERT' then
     -- 刪掉舊作品後按「復原」不算新增
@@ -98,13 +108,14 @@ begin
   perform pg_advisory_xact_lock(4582026);
   if not public.notify_due() then return null; end if;
   select value into target from public.bot_settings where key = 'notify_target';
-  with taken as (delete from public.notify_queue returning *),
+  with taken as (delete from public.notify_queue where id > 0 returning *),
   uniq as (
     select item_id, kind, who, min(id) id from taken group by item_id, kind, who
   ),
   live as (
     select q.*, i.data, public.item_status(i.data, q.who) st
     from uniq q join public.items i on i.id = q.item_id
+    where not public.is_hidden(i.data) -- 排隊等通知時才改成隱藏的
   )
   select jsonb_agg(jsonb_build_object(
       'kind', l.kind, 'who', coalesce(m.name, ''), 'title', l.data->>'title', 'type', l.data->>'type',
