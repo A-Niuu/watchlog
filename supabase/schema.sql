@@ -11,6 +11,8 @@ create table if not exists public.members (
   approved     boolean not null default false,
   created_at   timestamptz not null default now()
 );
+-- can_hide = true 的人，App 裡才會出現「只有我看得到」的勾選框（在後台設定）
+alter table public.members add column if not exists can_hide boolean not null default false;
 
 -- ========== 系列與作品 ==========
 -- data 欄位存的內容跟原本 App 的資料格式一模一樣（JSON），方便直接搬過來。
