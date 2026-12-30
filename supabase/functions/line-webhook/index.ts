@@ -149,6 +149,7 @@ type Item = {
   epFrom?: number | null; // 綜藝：這一季第一集的官方 EP 編號，顯示和輸入都用官方編號
   epNames?: (string | null)[] | null; // 綜藝：每集名稱，「｜」後面是單集標題
   // 各自記進度：per[user_id] 放每個人自己的 status、ep、rating、seen
+  hidden?: string | null; // 只有這個人（user_id）看得到
   split?: boolean; per?: Record<string, { status?: string; ep?: number | null; rating?: number; seen?: number[]; updated?: number }>;
   _raw?: Item;
 };
@@ -178,7 +179,8 @@ function otherText(it: Item, uid: string | null): string {
 // 各自記進度時，回覆裡標出是誰的進度
 const whoPre = (it: Item, uid: string | null) => ((it._raw ?? it).split ? `${MEMBER_NAMES.get(uid ?? "") ?? "我"} ` : "");
 
-async function loadGroups(uid: string | null = null): Promise<Group[]> {
+// 設成「只有我看得到」的作品：在群組裡誰問都當作沒有，只有本人私訊時才拿得到（priv）
+async function loadGroups(uid: string | null = null, priv = false): Promise<Group[]> {
   const [si, ii, mi] = await Promise.all([
     sb.from("series").select("id,data"),
     sb.from("items").select("id,data"),
@@ -187,8 +189,11 @@ async function loadGroups(uid: string | null = null): Promise<Group[]> {
   if (si.error || ii.error) throw new Error("db");
   for (const m of mi.data ?? []) if (m.user_id) MEMBER_NAMES.set(m.user_id, m.name);
   const groups = new Map<string, Group>();
-  for (const r of si.data) groups.set(r.id, { s: { ...r.data, id: r.id }, entries: [], cur: null, done: 0, goal: 0 });
+  const canSee = (d: { hidden?: string | null }) => !d.hidden || (priv && !!uid && d.hidden === uid);
+  const hiddenSids = new Set(si.data.filter((r) => !canSee(r.data)).map((r) => r.id));
+  for (const r of si.data) if (!hiddenSids.has(r.id)) groups.set(r.id, { s: { ...r.data, id: r.id }, entries: [], cur: null, done: 0, goal: 0 });
   for (const r of ii.data) {
+    if (!canSee(r.data) || hiddenSids.has(r.data.sid)) continue;
     const it: Item = viewFor({ ...r.data, id: r.id }, uid);
     let g = it.sid ? groups.get(it.sid) : undefined;
     if (!g) {
@@ -907,7 +912,7 @@ const HELP = () =>
     LIFF_URL ? `\n想看完整清單就點這裡汪：${LIFF_URL}` : "",
   ].join("\n").trim();
 
-async function handle(text: string, byUserId: string | null, groupId?: string): Promise<Msg[] | string | null> {
+async function handle(text: string, byUserId: string | null, groupId?: string, priv = false): Promise<Msg[] | string | null> {
   const m = text.match(/^[#＃]\s*(.*)$/s);
   if (!m) return null;
   const body = m[1].trim();
@@ -919,7 +924,7 @@ async function handle(text: string, byUserId: string | null, groupId?: string): 
   if (life) return life;
 
   if (/^(觀看中|在看什麼|在看)$/.test(body)) {
-    const gs = (await loadGroups(byUserId)).filter((g) => g.entries.some((e) => normSt(e.status) === "watching"));
+    const gs = (await loadGroups(byUserId, priv)).filter((g) => g.entries.some((e) => normSt(e.status) === "watching"));
     if (!gs.length) return "嗷嗚…現在沒有在看的作品耶，要不要開一部新的？";
     const out: Msg[] = [watchingCarousel(gs, byUserId)];
     if (gs.length > 12) {
@@ -929,7 +934,7 @@ async function handle(text: string, byUserId: string | null, groupId?: string): 
   }
 
   if ((mm = body.match(/^(查|查詢)\s*(.+)$/))) {
-    const r = find(await loadGroups(byUserId), mm[2]);
+    const r = find(await loadGroups(byUserId, priv), mm[2]);
     if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
     if (!r.group) return `嗷嗚…翻遍了都找不到「${mm[2]}」耶`;
     const g = r.group;
@@ -946,7 +951,7 @@ async function handle(text: string, byUserId: string | null, groupId?: string): 
   }
 
   if ((mm = body.match(/^(\+1|＋1)\s*(.+)$/))) {
-    const r = find(await loadGroups(byUserId), mm[2]);
+    const r = find(await loadGroups(byUserId, priv), mm[2]);
     if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
     const it = r.item ?? r.group?.cur;
     if (!r.group) return `嗷嗚…翻遍了都找不到「${mm[2]}」耶`;
@@ -971,7 +976,7 @@ async function handle(text: string, byUserId: string | null, groupId?: string): 
   }
 
   if ((mm = body.match(/^(看完|看完了)\s*(.+)$/))) {
-    const r = find(await loadGroups(byUserId), mm[2]);
+    const r = find(await loadGroups(byUserId, priv), mm[2]);
     if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
     if (!r.group) return `嗷嗚…翻遍了都找不到「${mm[2]}」耶`;
     const it = r.item ?? r.group.cur;
@@ -985,7 +990,7 @@ async function handle(text: string, byUserId: string | null, groupId?: string): 
 
   if ((mm = body.match(/^(看了|看過|打勾)\s*(.*)$/))) {
     const toks = mm[2].trim().split(/\s+/).filter(Boolean);
-    const groups = await loadGroups(byUserId);
+    const groups = await loadGroups(byUserId, priv);
     // 只打了作品名稱（例如「節目名 2026」），沒說是哪幾集
     const whole = groups.flatMap((g) => g.entries).find((e) => norm(e.title) === norm(mm![2]));
     if (whole?.type === "variety") {
@@ -1041,7 +1046,7 @@ async function handle(text: string, byUserId: string | null, groupId?: string): 
   }
 
   if ((mm = body.match(/^(讀到|看到|頁)\s*(.+?)\s*([+＋]?\d+)\s*頁?$/))) {
-    const r = find(await loadGroups(byUserId), mm[2]);
+    const r = find(await loadGroups(byUserId, priv), mm[2]);
     if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
     if (!r.group) return `嗷嗚…翻遍了都找不到「${mm[2]}」耶`;
     const it = r.item ?? r.group.cur;
@@ -1062,7 +1067,7 @@ async function handle(text: string, byUserId: string | null, groupId?: string): 
     ))];
   }
   if ((mm = body.match(/^(讀到)\s*(.+)$/))) {
-    const r = find(await loadGroups(byUserId), mm[2]);
+    const r = find(await loadGroups(byUserId, priv), mm[2]);
     const it = r.item ?? r.group?.cur;
     if (r.group && it) return pageHint(it, r.group.s.id.startsWith("~") ? it.title : r.group.s.title);
     return "汪？要像這樣傳：#讀到 書名 120（或 +20 表示往後 20 頁）";
@@ -1075,7 +1080,7 @@ async function handle(text: string, byUserId: string | null, groupId?: string): 
     for (const [re, t] of TYPE_WORDS) if (re.test(first)) { type = t; rest = rest.slice(first.length).trim(); break; }
     if (!rest) return "汪？要新增哪一部呢？像這樣傳：\n#新增 動畫 葬送的芙莉蓮\n#新增 電影 沙丘\n#新增 劇 黑暗榮耀";
     const title = rest.slice(0, 80);
-    const groups = await loadGroups(byUserId);
+    const groups = await loadGroups(byUserId, priv);
     const nq = norm(title);
     const dup = groups.find((g) => norm(g.s.title) === nq || g.entries.some((e) => norm(e.title) === nq));
     if (dup) {
@@ -1100,7 +1105,7 @@ async function handle(text: string, byUserId: string | null, groupId?: string): 
 
   if ((mm = body.match(/^(各自|分開|共用|一起)\s*(.+)$/))) {
     const split = /各自|分開/.test(mm[1]);
-    const r = find(await loadGroups(byUserId), mm[2]);
+    const r = find(await loadGroups(byUserId, priv), mm[2]);
     if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
     if (!r.group) return `嗷嗚…翻遍了都找不到「${mm[2]}」耶`;
     const targets = r.item ? [r.item] : r.group.entries;
@@ -1130,7 +1135,7 @@ async function handle(text: string, byUserId: string | null, groupId?: string): 
   }
 
   if ((mm = body.match(/^(開始|開始看)\s*(.+)$/))) {
-    const r = find(await loadGroups(byUserId), mm[2]);
+    const r = find(await loadGroups(byUserId, priv), mm[2]);
     if (r.many) return `汪？我找到好幾個，名字可以打完整一點嗎：\n${r.many.map((t) => "・" + t).join("\n")}`;
     if (!r.group) return `嗷嗚…翻遍了都找不到「${mm[2]}」耶`;
     const it = r.item ?? r.group.cur;
@@ -1203,7 +1208,7 @@ Deno.serve(async (req) => {
           qr({ label: "🔔 通知開", text: "#通知開" }, { label: "🔕 通知關", text: "#通知關" }, { label: "🐾 選單", text: "#" }))]);
         continue;
       }
-      const out = await handle(/^[#＃]/.test(text) ? text : "#", member.user_id ?? null, ev.source?.groupId);
+      const out = await handle(/^[#＃]/.test(text) ? text : "#", member.user_id ?? null, ev.source?.groupId, ev.source?.type === "user");
       if (out) await reply(ev.replyToken, typeof out === "string" ? [txt(out)] : out);
     } catch (_e) {
       console.error(_e);
