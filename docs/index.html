@@ -320,7 +320,7 @@ let items=new Map(), series=new Map(), tab='all', type='all', sort='updated', q=
 let editing=null, formType='drama', formRating=0, openSid=null, editingS=null, presetSid=null;
 let supa=null, pathI='items', pathS='series', local=false, loaded=false, me=null;
 const who=new Map(), names=new Map();
-let chan=null;
+let chan=null, canHide=false;
 
 /* ---------- storage ---------- */
 const CFG=window.WATCHLOG_CONFIG||{};
@@ -384,13 +384,13 @@ async function init(){
    ({data:{session}}=await supa.auth.getSession());
   }
   me=session.user.id;
-  const [a,b,c]=await Promise.all([supa.from('items').select('id,data,updated_by'),supa.from('series').select('id,data,updated_by'),supa.from('members').select('user_id,name')]);
+  const [a,b,c]=await Promise.all([supa.from('items').select('id,data,updated_by'),supa.from('series').select('id,data,updated_by'),supa.from('members').select('user_id,name,can_hide')]);
   if(a.error||b.error)throw a.error||b.error;
   if(!a.data.length&&!b.data.length&&!(c.data||[]).length){
    await supa.auth.signOut();
    $('addBtn').hidden=true;$('list').innerHTML='<div class="empty" style="grid-column:1/-1"><strong>還沒有使用權限</strong>請等核准之後，重新打開這個頁面。</div>';return showNote('');
   }
-  (c.data||[]).forEach(m=>{if(m.user_id)names.set(m.user_id,m.name)});
+  (c.data||[]).forEach(m=>{if(m.user_id)names.set(m.user_id,m.name);if(m.user_id===me)canHide=!!m.can_hide});
   items=new Map();series=new Map();
   a.data.forEach(r=>rowIn('items',items,r));b.data.forEach(r=>rowIn('series',series,r));
   const on=(table,map)=>p=>{
@@ -670,7 +670,7 @@ function openSeriesForm(x){
  $('covMsg').textContent='首頁的系列卡片會顯示這張封面。可以選手機相簿裡的圖，或在電腦上直接貼上圖片。';
  drawCover(coverSrc(formCover));
  
- $('sHide').checked=x.hid;$('sHide').closest('div').hidden=!me;
+ $('sHide').checked=x.hid;$('sHide').closest('div').hidden=!canHide;
  $('sWait').checked=!!x.s.waiting;$('sNote').value=x.s.note||'';$('sImdbId').value=x.s.imdbId||'';$('sImdb').value=imdbNum(x.s.imdb);
  $('ov3').classList.add('on');setTimeout(()=>$('sTitle').focus(),30);
 }
@@ -798,7 +798,7 @@ function openForm(it,sid){
  pendingBlob=null;pendingOrig=null;pendingCrop=null;$('fCover').value='';closeCrop();
  $('covMsg').textContent='可以選手機相簿裡的圖，或在電腦上直接貼上圖片。';
  drawCover(coverSrc(formCover));
- drawType();drawStars();drawHide(true);$('fHideL').hidden=!me;
+ drawType();drawStars();drawHide(true);$('fHideL').hidden=!canHide;
  $('ov').classList.add('on');setTimeout(()=>$('fTitle').focus(),30);
 }
 function closeForm(){$('ov').classList.remove('on');editing=null;presetSid=null}
