@@ -171,6 +171,7 @@ nav span{font-weight:500;opacity:.75;margin-inline-start:4px;font-size:13px}
    </div>
    <div><div style="font-size:14px;font-weight:500">評分</div><div class="stars" id="fStars"></div></div>
    <label class="check" id="fSplitL"><input type="checkbox" id="fSplit">兩個人各自記進度（各自的狀態、進度、評分）</label>
+   <div id="fHideL"><label class="check"><input type="checkbox" id="fHide">🔒 只有我看得到</label><div class="note" id="fHideN"></div></div>
    <label id="fEpNamesL" hidden>每集名稱（選填，一行一集）<textarea id="fEpNames" maxlength="20000" placeholder="官方沒有連續編號時使用，例如&#10;BTS in Toronto EP.1｜單集標題"></textarea></label>
    <label>備註<textarea id="fNote" maxlength="1000" placeholder="心得、劇情停在哪、誰推薦的…"></textarea></label>
   </div>
@@ -267,6 +268,7 @@ a.imdb:hover{background:#ffd84d}
     <label>IMDb 總評分<input id="sImdb" type="number" min="0" max="10" step="0.1" inputmode="decimal" placeholder="例如 8.2"></label>
    </div>
    <label class="check"><input type="checkbox" id="sWait">等續集中（都看完了，但還有新作要出）</label>
+   <div><label class="check"><input type="checkbox" id="sHide">🔒 整個系列只有我看得到</label><div class="note">對方的 App 看不到這個系列和裡面的作品，豆豆在群組也不會提到。取消後全部恢復顯示。</div></div>
    <label>備註<textarea id="sNote" maxlength="1000" placeholder="這個系列的觀看順序、心得…"></textarea></label>
   </div>
   <div class="foot">
@@ -318,6 +320,7 @@ let items=new Map(), series=new Map(), tab='all', type='all', sort='updated', q=
 let editing=null, formType='drama', formRating=0, openSid=null, editingS=null, presetSid=null;
 let supa=null, pathI='items', pathS='series', local=false, loaded=false, me=null;
 const who=new Map(), names=new Map();
+let chan=null;
 
 /* ---------- storage ---------- */
 const CFG=window.WATCHLOG_CONFIG||{};
@@ -391,17 +394,32 @@ async function init(){
   items=new Map();series=new Map();
   a.data.forEach(r=>rowIn('items',items,r));b.data.forEach(r=>rowIn('series',series,r));
   const on=(table,map)=>p=>{
-   if(p.eventType==='DELETE'){const id=p.old&&p.old.id;if(id)map.delete(id)}
-   else rowIn(table,map,p.new);
+   if(p.eventType==='DELETE'){const id=p.old&&p.old.id;if(id)(table==='items'?items:series).delete(id)}
+   else rowIn(table,table==='items'?items:series,p.new);
    if(!batchDepth)render();
   };
-  supa.channel('watchlog')
+  chan=supa.channel('watchlog')
+   .on('broadcast',{event:'sync'},()=>reload())
    .on('postgres_changes',{event:'*',schema:'public',table:'items'},on('items',items))
    .on('postgres_changes',{event:'*',schema:'public',table:'series'},on('series',series))
    .subscribe();
   loaded=true;showNote('');render();
  }catch(e){showNote('連不上資料庫，請檢查網路後重新整理。',true)}
 }
+// 重新讀取全部資料：對方改了顯示範圍，或 App 從背景切回來時
+let reloading=false;
+async function reload(){
+ if(!loaded||!supa||reloading)return;reloading=true;
+ try{
+  let c;do{c=chain;await c}while(c!==chain);
+  const [a,b]=await Promise.all([supa.from('items').select('id,data,updated_by'),supa.from('series').select('id,data,updated_by')]);
+  if(a.error||b.error||c!==chain)return;
+  items=new Map();series=new Map();
+  a.data.forEach(r=>rowIn('items',items,r));b.data.forEach(r=>rowIn('series',series,r));
+  render();
+ }catch(e){}finally{reloading=false}
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)reload()});
 function fallback(msg){showNote(msg,true)}
 
 /* ---------- helpers ---------- */
@@ -444,6 +462,13 @@ const imdbId=v=>{const m=String(v||'').match(/tt\d{5,10}/);return m?m[0]:''};
 const imdbChip=(v,id)=>{const n=imdbNum(v);if(!n)return'';const t=`IMDb ${n}`;return id?`<a class="imdb" href="https://www.imdb.com/title/${id}/" target="_blank" rel="noopener">${t}</a>`:`<span class="imdb">${t}</span>`};
 const initials=t=>esc([...String(t)].slice(0,2).join(''));
 
+/* ---------- 只有我看得到 ---------- */
+// hidden 存設定的人的 user_id，資料庫會擋掉其他人，所以這裡讀得到的一定是自己的
+const isHid=o=>!!(o&&o.hidden);
+const lock='<span>🔒 只有我看得到</span>';
+// 請另一台開著的 App 重新讀取（只發訊號，不含作品內容）
+function pokeOthers(){chain=chain.then(()=>{if(chan)return chan.send({type:'broadcast',event:'sync',payload:{}})}).catch(()=>{})}
+
 /* ---------- grouping ---------- */
 function groups(){
  const g=new Map();
@@ -459,6 +484,7 @@ function groups(){
 function derive(x){
  const E=x.entries;E.sort((a,b)=>(a.year||9999)-(b.year||9999)||(a.order??1e9)-(b.order??1e9)||(a.created||0)-(b.created||0));
  const all=E.map(e=>normSt(e.status)),st=all.filter(v=>v!=='skip');
+ x.hid=isHid(x.s)||(E.length>0&&E.every(isHid));
  x.total=E.length;x.goal=st.length;x.done=st.filter(v=>v==='done').length;
  x.cur=E.find(e=>normSt(e.status)==='watching')||E.find(e=>normSt(e.status)==='plan')||null;
  let s;
@@ -526,7 +552,7 @@ function card(x){
  acts+=`<button class="btn" data-open="${sid}">${x.total>1?'查看系列':'詳細'}</button>`;
  return `<article class="card"><div class="poster${src?' has':''}" style="background:${hue(x.s.title)}" aria-hidden="true">${poster}</div><div class="body">
   <button class="ttl" data-open="${sid}">${esc(x.s.title)}</button>
-  ${tags?`<div class="tags">${tags}</div>`:''}
+  ${tags||x.hid?`<div class="tags">${x.hid?lock:''}${tags}</div>`:''}
   ${x.avg||imdbNum(x.s.imdb)?`<div class="tags">${imdbChip(x.s.imdb)}${avgStars(x.avg,x.rated,true)}</div>`:''}
   ${body}
   <div class="acts">${acts}<span class="when">${x.by?esc(x.by)+'・':''}${ago(x.updated)}</span></div>
@@ -548,7 +574,7 @@ function renderDetail(){
   a+=`<button class="btn" data-act="edit" data-id="${esc(e.id)}">編輯</button>`;
   return `<div class="ent${done?' isdone':''}${st==='skip'?' isskip':''}">
    <div class="einfo"><button class="ettl" data-act="edit" data-id="${esc(e.id)}">${esc(e.title)}</button>
-   ${tg?`<div class="tags">${tg}</div>`:''}
+   ${tg||(isHid(e)&&!x.hid)?`<div class="tags">${isHid(e)&&!x.hid?lock:''}${tg}</div>`:''}
    ${e.rating||imdbNum(e.imdb)?`<div class="tags">${imdbChip(e.imdb)}${stars(e.rating)}</div>`:''}
    <div class="eprog">${e.split?esc(names.get(me)||'我')+'：':''}${progText(e)}</div>${otherLine(items.get(e.id))}${p!=null&&!done?`<div class="meter"><i style="width:${p.toFixed(1)}%"></i></div>`:''}
    ${e.note?`<div class="memo">${esc(e.note)}</div>`:''}
@@ -556,7 +582,7 @@ function renderDetail(){
  }).join('');
  $('det').innerHTML=`<div class="dhead"><div class="dcov" style="background:${hue(x.s.title)}">${src?`<img src="${esc(src)}" alt="">`:initials(x.s.title)}</div>
   <div><h2 id="dT">${esc(x.s.title)}</h2>
-  <div class="dsum"><b>${x.done}</b> / ${x.goal||x.total} 部已看完${x.goal<x.total?`（${x.total-x.goal} 部不打算看）`:''}・${esc(SSL[x.status])}</div>
+  <div class="dsum"><b>${x.done}</b> / ${x.goal||x.total} 部已看完${x.goal<x.total?`（${x.total-x.goal} 部不打算看）`:''}・${esc(SSL[x.status])}${x.hid?'・🔒 只有我看得到':''}</div>
   ${x.avg||imdbNum(x.s.imdb)?`<div class="tags" style="margin-bottom:8px">${imdbChip(x.s.imdb,imdbId(x.s.imdbId))}${x.avg?`<span>我的平均</span>${avgStars(x.avg,x.rated)}`:''}</div>`:''}
   <div class="eacts"><button class="btn main" data-act="addto">＋ 新增作品到這個系列</button><button class="btn" data-act="editS">編輯系列</button></div>
   ${x.s.note?`<div class="dnote">${esc(x.s.note)}</div>`:''}</div></div>
@@ -566,7 +592,7 @@ function renderDetail(){
 function materialize(x){
  if(!x.s.virtual)return x.s.id;
  const id=newId('s'),e=x.entries[0];
- batch(()=>{putS({id,title:x.s.title,type:e?.type||'drama',waiting:false,note:'',coverFrom:'',created:Date.now(),updated:Date.now()});
+ batch(()=>{putS({id,title:x.s.title,type:e?.type||'drama',waiting:false,note:'',coverFrom:'',...(x.hid?{hidden:me}:{}),created:Date.now(),updated:Date.now()});
   x.entries.forEach((it,i)=>put({...it,sid:id,order:i+1}));});
  if(openSid===x.s.id)openSid=id;
  return id;
@@ -644,6 +670,7 @@ function openSeriesForm(x){
  $('covMsg').textContent='首頁的系列卡片會顯示這張封面。可以選手機相簿裡的圖，或在電腦上直接貼上圖片。';
  drawCover(coverSrc(formCover));
  
+ $('sHide').checked=x.hid;$('sHide').closest('div').hidden=!me;
  $('sWait').checked=!!x.s.waiting;$('sNote').value=x.s.note||'';$('sImdbId').value=x.s.imdbId||'';$('sImdb').value=imdbNum(x.s.imdb);
  $('ov3').classList.add('on');setTimeout(()=>$('sTitle').focus(),30);
 }
@@ -668,10 +695,12 @@ $('sForm').addEventListener('submit',async e=>{
   if(editingS!==x)return;
  }
  const before=coverIds();
+ const hide=!!me&&$('sHide').checked,hidChg=hide!==x.hid;
  const sid=materialize(x);const cur=series.get(sid)||{};
- putS({...cur,id:sid,title,coverFrom:'',cover:cov.cover||'',coverData:cov.coverData||'',coverOrig:cov.coverOrig||'',crop:cov.crop||null,waiting:$('sWait').checked,note:$('sNote').value.trim(),imdbId:imdbId($('sImdbId').value),imdb:dec($('sImdb').value),updated:Date.now()});
+ putS({...cur,hidden:hide?me:null,id:sid,title,coverFrom:'',cover:cov.cover||'',coverData:cov.coverData||'',coverOrig:cov.coverOrig||'',crop:cov.crop||null,waiting:$('sWait').checked,note:$('sNote').value.trim(),imdbId:imdbId($('sImdbId').value),imdb:dec($('sImdb').value),updated:Date.now()});
  batch(()=>x.entries.forEach(e0=>{const it=items.get(e0.id);if(it&&(it.cover||it.coverOrig||it.coverData))put({...it,cover:'',coverOrig:'',coverData:'',crop:null})}));
- closeSeriesForm();toast(`已儲存系列「${title}」`);
+ if(hidChg){if(!hide)batch(()=>x.entries.forEach(e0=>{const it=items.get(e0.id);if(isHid(it))put({...it,hidden:null})}));pokeOthers()}
+ closeSeriesForm();toast(`已儲存系列「${title}」`+(hidChg?(hide?'，現在只有你看得到':'，對方也看得到了'):''));
  dropAssets(before);
 });
 $('sCancel').onclick=closeSeriesForm;
@@ -734,6 +763,19 @@ $('fType').addEventListener('click',e=>{const b=e.target.closest('[data-t]');if(
 $('fStars').addEventListener('click',e=>{const b=e.target.closest('[data-s]');if(b){const n=+b.dataset.s;formRating=formRating===n?0:n;drawStars()}});
 $('fPlat').addEventListener('change',()=>{$('fPlatOtherL').hidden=$('fPlat').value!=='其他'});
 
+// 放在隱藏的系列裡就一定是隱藏的；系列裡只有這一部時，可以直接在這裡取消
+function hideState(){
+ const s=$('fSeries').value,x=s&&G.get(s),others=x?x.entries.filter(e=>e.id!==editing?.id):[];
+ return{locked:!!x&&isHid(x.s)&&others.length>0,x,others};
+}
+function drawHide(init){
+ const {locked,x}=hideState(),c=$('fHide');
+ if(init)c.dataset.own=(isHid(editing)||!!(x&&isHid(x.s)))?'1':'';
+ c.checked=locked||c.dataset.own==='1';c.disabled=locked;
+ $('fHideN').textContent=locked?'這個系列整個設成只有我看得到，要到「編輯系列」取消。':'對方的 App 看不到，豆豆在群組也不會提到或通知。';
+}
+$('fHide').addEventListener('change',e=>{e.target.dataset.own=e.target.checked?'1':''});
+$('fSeries').addEventListener('change',()=>drawHide());
 function openForm(it,sid){
  editing=it||null;presetSid=sid||null;
  $('dlgT').textContent=it?'編輯作品':'新增作品';
@@ -756,7 +798,7 @@ function openForm(it,sid){
  pendingBlob=null;pendingOrig=null;pendingCrop=null;$('fCover').value='';closeCrop();
  $('covMsg').textContent='可以選手機相簿裡的圖，或在電腦上直接貼上圖片。';
  drawCover(coverSrc(formCover));
- drawType();drawStars();
+ drawType();drawStars();drawHide(true);$('fHideL').hidden=!me;
  $('ov').classList.add('on');setTimeout(()=>$('fTitle').focus(),30);
 }
 function closeForm(){$('ov').classList.remove('on');editing=null;presetSid=null}
@@ -884,17 +926,22 @@ $('form').addEventListener('submit',async e=>{
  }
  let platform=$('fPlat').value;if(platform==='其他')platform=$('fPlatOther').value.trim()||'其他';
  let sid=$('fSeries').value, order=old?.order;
+ const hide=!!me&&$('fHide').checked,wasHid=!!old&&(isHid(old)||isHid(series.get(old.sid)));
  batch(()=>{
   const oldSid=old?.sid&&series.has(old.sid)?old.sid:null;
   if(!sid){
    const oldX=oldSid&&G.get(oldSid);
    if(oldX&&oldX.total===1&&old){sid=oldSid}
-   else{sid=newId('s');putS({id:sid,title,type:formType,waiting:false,note:'',coverFrom:'',created:Date.now(),updated:Date.now()});order=1}
+   else{sid=newId('s');putS({id:sid,title,type:formType,waiting:false,note:'',coverFrom:'',...(hide?{hidden:me}:{}),created:Date.now(),updated:Date.now()});order=1}
   }
   if(sid!==old?.sid||order==null){const x=G.get(sid);order=x?Math.max(0,...x.entries.filter(e=>e.id!==old?.id).map(e=>e.order||0))+1:1}
   const s=series.get(sid);
   if(s&&old&&old.sid===sid&&s.title===old.title&&(G.get(sid)?.total===1))putS({...s,title,updated:Date.now()});
-  const it={...(old||{}),
+  // 系列裡每一部都隱藏時，連系列一起隱藏，對方才不會看到空的系列
+  {const sv=series.get(sid),others=(G.get(sid)?.entries||[]).filter(e=>e.id!==old?.id);
+   if(sv&&hide&&!isHid(sv)&&others.every(isHid))putS({...sv,hidden:me});
+   if(sv&&!hide&&isHid(sv)&&!others.length)putS({...sv,hidden:null})}
+  const it={...(old||{}),hidden:hide?me:null,
    id:old?.id||newId('w'),sid,order,
    title,type:formType,platform,status:$('fStatus').value,
    season:formType==='book'?null:num($('fSeason').value),ep:num($('fEp').value),total:num($('fTotal').value),epFrom:formType==='variety'?num($('fEpFrom').value):null,
@@ -915,8 +962,9 @@ $('form').addEventListener('submit',async e=>{
   if(old&&openSid==='~'+old.id)openSid=sid;
   if(oldSid&&oldSid!==sid){const ox=G.get(oldSid);if(ox&&ox.entries.every(e=>e.id===it.id))dropS(series.get(oldSid))}
  });
+ if(wasEdit&&hide!==wasHid)pokeOthers();
  closeForm();
- toast(`已儲存「${title}」`);
+ toast(`已儲存「${title}」`+(hide!==wasHid?(hide?'，只有你看得到':'，對方也看得到了'):''));
 });
 $('cancelBtn').onclick=closeForm;
 $('ov').addEventListener('click',e=>{if(e.target.id==='ov')closeForm()});
@@ -950,9 +998,9 @@ $('impForm').addEventListener('submit',async e=>{
  const arr=Array.isArray(j)?j:j&&j.items, sarr=j&&Array.isArray(j.series)?j.series:[];
  if(!Array.isArray(arr)){$('impMsg').textContent='內容格式不對，請貼上「匯出備份」產生的完整內容。';return}
  let n=0;
- for(const s of sarr){if(s&&s.id&&s.title)await putS({...s,id:String(s.id)})}
+ for(const s of sarr){if(s&&s.id&&s.title)await putS({hidden:series.get(String(s.id))?.hidden||null,...s,id:String(s.id)})}
  for(const x of arr){if(!x||!x.title)continue;
-  await put({...x,id:String(x.id||newId('w')),type:TYPE[x.type]?x.type:'drama',status:ESL[x.status]||x.status==='waiting'?x.status:'watching',updated:x.updated||Date.now()});n++}
+  await put({hidden:items.get(String(x.id))?.hidden||null,...x,id:String(x.id||newId('w')),type:TYPE[x.type]?x.type:'drama',status:ESL[x.status]||x.status==='waiting'?x.status:'watching',updated:x.updated||Date.now()});n++}
  $('ov2').classList.remove('on');toast(`已匯入 ${n} 部作品`);
 });
 
